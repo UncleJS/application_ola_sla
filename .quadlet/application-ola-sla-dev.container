@@ -1,0 +1,18 @@
+[Unit]
+Description=application-ola-sla toolbox container
+After=application-ola-sla-pod-pod.service
+
+[Container]
+Image=localhost/application-ola-sla-dev:latest
+ContainerName=application-ola-sla-dev
+Pod=application-ola-sla-pod.pod
+Volume=application-ola-sla-dev.volume:/workspace:Z
+EnvironmentFile=%h/0_opencode/application_ola_sla/.env
+WorkingDir=/workspace
+Exec=/usr/bin/env bash /opt/bootstrap/workspace/scripts/sync-workspace.sh sleep infinity
+
+[Service]
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

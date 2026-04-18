@@ -1,0 +1,18 @@
+[Unit]
+Description=application-ola-sla API dev container
+After=application-ola-sla-pod.service application-ola-sla-db.service application-ola-sla-dev.service
+
+[Container]
+Image=localhost/application-ola-sla-dev:latest
+ContainerName=application-ola-sla-api-dev
+Pod=application-ola-sla-pod.pod
+Volume=application-ola-sla-dev.volume:/workspace:Z
+EnvironmentFile=%h/0_opencode/application_ola_sla/.env
+WorkingDir=/workspace
+Exec=/usr/bin/env bash /opt/bootstrap/workspace/scripts/start-api.sh
+
+[Service]
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

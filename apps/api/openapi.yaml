@@ -1,0 +1,721 @@
+openapi: 3.1.0
+info:
+  title: Agreement Management Repository API
+  version: 0.2.0
+  description: API for governing SLA and OLA documents, versions, approvals, RACI assignments, measures/KPIs, and audit history.
+servers:
+  - url: http://127.0.0.1:10201
+security:
+  - bearerAuth: []
+tags:
+  - name: Auth
+  - name: Bootstrap
+  - name: Master Data
+  - name: Agreements
+  - name: Measures
+  - name: Dashboard
+  - name: Audit
+paths:
+  /health:
+    get:
+      tags: [Bootstrap]
+      summary: Health check
+      security: []
+      responses:
+        '200':
+          description: OK
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Authenticate a local user and issue a JWT bearer token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Authenticated
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Return the authenticated user profile
+      responses:
+        '200':
+          description: Current user
+  /bootstrap:
+    get:
+      tags: [Bootstrap]
+      summary: Return lookup and master data (includes measure category/unit/frequency lookups)
+      responses:
+        '200':
+          description: Bootstrap data
+  /master/clients:
+    post:
+      tags: [Master Data]
+      summary: Create a client (clientCode auto-generated from name)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClientCreateRequest'
+      responses:
+        '201':
+          description: Created
+  /master/clients/{clientId}:
+    put:
+      tags: [Master Data]
+      summary: Update a client (clientCode regenerated automatically)
+      parameters:
+        - name: clientId
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClientCreateRequest'
+      responses:
+        '200':
+          description: Updated
+  /master/clients/{clientId}/archive:
+    post:
+      tags: [Master Data]
+      summary: Archive a client
+      parameters:
+        - name: clientId
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArchiveRequest'
+      responses:
+        '200':
+          description: Archived
+  /master/client-areas:
+    post:
+      tags: [Master Data]
+      summary: Create a client area
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClientAreaCreateRequest'
+      responses:
+        '201':
+          description: Created
+  /master/client-areas/{clientAreaId}:
+    put:
+      tags: [Master Data]
+      summary: Update a client area
+      parameters:
+        - name: clientAreaId
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClientAreaCreateRequest'
+      responses:
+        '200':
+          description: Updated
+  /master/client-areas/{clientAreaId}/archive:
+    post:
+      tags: [Master Data]
+      summary: Archive a client area
+      parameters:
+        - name: clientAreaId
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArchiveRequest'
+      responses:
+        '200':
+          description: Archived
+  /master/teams:
+    post:
+      tags: [Master Data]
+      summary: Create an internal team
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalTeamCreateRequest'
+      responses:
+        '201':
+          description: Created
+  /master/suppliers:
+    post:
+      tags: [Master Data]
+      summary: Create a supplier
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SupplierCreateRequest'
+      responses:
+        '201':
+          description: Created
+  /master/service-categories:
+    post:
+      tags: [Master Data]
+      summary: Create a service category
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServiceCategoryCreateRequest'
+      responses:
+        '201':
+          description: Created
+  /master/services:
+    post:
+      tags: [Master Data]
+      summary: Create a service
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServiceCreateRequest'
+      responses:
+        '201':
+          description: Created
+  /master/users:
+    post:
+      tags: [Master Data]
+      summary: Create a local user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserCreateRequest'
+      responses:
+        '201':
+          description: Created
+  /master/measure-categories:
+    get:
+      tags: [Master Data]
+      summary: List all measure categories
+      responses:
+        '200':
+          description: Measure category list
+    post:
+      tags: [Master Data]
+      summary: Create a measure category
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MeasureCategoryCreateRequest'
+      responses:
+        '201':
+          description: Created
+  /master/measurement-units:
+    get:
+      tags: [Master Data]
+      summary: List all measurement units
+      responses:
+        '200':
+          description: Measurement unit list
+    post:
+      tags: [Master Data]
+      summary: Create a measurement unit
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MeasurementUnitCreateRequest'
+      responses:
+        '201':
+          description: Created
+  /master/measurement-frequencies:
+    get:
+      tags: [Master Data]
+      summary: List all measurement frequencies
+      responses:
+        '200':
+          description: Measurement frequency list
+    post:
+      tags: [Master Data]
+      summary: Create a measurement frequency
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MeasurementFrequencyCreateRequest'
+      responses:
+        '201':
+          description: Created
+  /agreements:
+    get:
+      tags: [Agreements]
+      summary: List agreements
+      responses:
+        '200':
+          description: Agreement list
+    post:
+      tags: [Agreements]
+      summary: Create an agreement with its initial draft version
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgreementCreateRequest'
+      responses:
+        '201':
+          description: Created
+  /agreements/next-code:
+    get:
+      tags: [Agreements]
+      summary: Return the next available agreement code for the given type
+      parameters:
+        - name: type
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [SLA, OLA]
+          description: Agreement type code (SLA or OLA)
+      responses:
+        '200':
+          description: Next code
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: string
+                    example: SLA-0001
+        '400':
+          description: Invalid type
+  /agreements/{agreementId}:
+    get:
+      tags: [Agreements]
+      summary: Return full agreement detail (includes measures and per-measure RACI per version)
+      parameters:
+        - $ref: '#/components/parameters/AgreementId'
+      responses:
+        '200':
+          description: Agreement detail
+  /agreements/{agreementId}/versions:
+    post:
+      tags: [Agreements]
+      summary: Clone an existing version into a new draft (clones measures and their RACI)
+      parameters:
+        - $ref: '#/components/parameters/AgreementId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CloneVersionRequest'
+      responses:
+        '201':
+          description: Draft created
+  /agreement-versions/{agreementVersionId}:
+    put:
+      tags: [Agreements]
+      summary: Update a draft or under-review version
+      parameters:
+        - $ref: '#/components/parameters/AgreementVersionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgreementVersionUpdateRequest'
+      responses:
+        '200':
+          description: Updated
+  /agreement-versions/{agreementVersionId}/raci:
+    put:
+      tags: [Agreements]
+      summary: Replace version-level RACI assignments (requires exactly one Accountable)
+      parameters:
+        - $ref: '#/components/parameters/AgreementVersionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RaciUpdateRequest'
+      responses:
+        '200':
+          description: RACI updated
+  /agreement-versions/{agreementVersionId}/status:
+    post:
+      tags: [Agreements]
+      summary: Transition version status. UNDER_REVIEW validates all measures have an Accountable.
+      parameters:
+        - $ref: '#/components/parameters/AgreementVersionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VersionStatusTransitionRequest'
+      responses:
+        '200':
+          description: Status changed
+  /agreement-versions/{agreementVersionId}/approvals:
+    post:
+      tags: [Agreements]
+      summary: Record an approval decision by the authenticated approver
+      parameters:
+        - $ref: '#/components/parameters/AgreementVersionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApprovalDecisionRequest'
+      responses:
+        '200':
+          description: Approval recorded
+  /agreement-versions/{agreementVersionId}/measures:
+    get:
+      tags: [Measures]
+      summary: List all measures for a version with their RACI assignments
+      parameters:
+        - $ref: '#/components/parameters/AgreementVersionId'
+      responses:
+        '200':
+          description: Measure list
+    post:
+      tags: [Measures]
+      summary: Add a measure to a draft/under-review version
+      parameters:
+        - $ref: '#/components/parameters/AgreementVersionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MeasureCreateRequest'
+      responses:
+        '201':
+          description: Measure created
+  /agreement-versions/{agreementVersionId}/measures/{measureId}:
+    put:
+      tags: [Measures]
+      summary: Update a measure (creates a history snapshot before update)
+      parameters:
+        - $ref: '#/components/parameters/AgreementVersionId'
+        - $ref: '#/components/parameters/MeasureId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MeasureCreateRequest'
+      responses:
+        '200':
+          description: Measure updated
+    delete:
+      tags: [Measures]
+      summary: Delete a measure from a draft version (creates DELETE snapshot to history)
+      parameters:
+        - $ref: '#/components/parameters/AgreementVersionId'
+        - $ref: '#/components/parameters/MeasureId'
+      responses:
+        '200':
+          description: Deleted
+  /agreement-versions/{agreementVersionId}/measures/{measureId}/raci:
+    put:
+      tags: [Measures]
+      summary: Replace all RACI assignments for a measure (requires exactly one Accountable)
+      parameters:
+        - $ref: '#/components/parameters/AgreementVersionId'
+        - $ref: '#/components/parameters/MeasureId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RaciUpdateRequest'
+      responses:
+        '200':
+          description: Measure RACI updated
+  /agreement-versions/{agreementVersionId}/measures/{measureId}/history:
+    get:
+      tags: [Measures]
+      summary: Return snapshot history for a specific measure
+      parameters:
+        - $ref: '#/components/parameters/AgreementVersionId'
+        - $ref: '#/components/parameters/MeasureId'
+      responses:
+        '200':
+          description: Measure history
+  /dashboard/reviews:
+    get:
+      tags: [Dashboard]
+      summary: Return review, approval, supersession, and RACI dashboard data
+      responses:
+        '200':
+          description: Dashboard data
+  /audit:
+    get:
+      tags: [Audit]
+      summary: Return audit log entries
+      responses:
+        '200':
+          description: Audit entries
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    AgreementId:
+      name: agreementId
+      in: path
+      required: true
+      schema:
+        type: integer
+    AgreementVersionId:
+      name: agreementVersionId
+      in: path
+      required: true
+      schema:
+        type: integer
+    MeasureId:
+      name: measureId
+      in: path
+      required: true
+      schema:
+        type: integer
+  schemas:
+    LoginRequest:
+      type: object
+      required: [emailAddress, password]
+      properties:
+        emailAddress:
+          type: string
+        password:
+          type: string
+    OrganisationCreateRequest:
+      type: object
+      required: [clientName]
+      description: "Deprecated — use ClientCreateRequest. Kept as schema alias."
+      properties:
+        clientName: { type: string }
+    ClientCreateRequest:
+      type: object
+      required: [clientName]
+      properties:
+        clientName: { type: string }
+        clientType: { type: string, nullable: true }
+    ClientAreaCreateRequest:
+      type: object
+      required: [clientId, areaName]
+      properties:
+        clientId: { type: integer }
+        areaName: { type: string }
+        areaType: { type: string, nullable: true }
+    ArchiveRequest:
+      type: object
+      properties:
+        reason: { type: string, nullable: true }
+    InternalTeamCreateRequest:
+      type: object
+      required: [teamName]
+      properties:
+        teamName: { type: string }
+        description: { type: string, nullable: true }
+    SupplierCreateRequest:
+      type: object
+      required: [supplierName]
+      properties:
+        supplierName: { type: string }
+        supplierType: { type: string, nullable: true }
+    ServiceCategoryCreateRequest:
+      type: object
+      required: [categoryName]
+      properties:
+        categoryName: { type: string }
+    ServiceCreateRequest:
+      type: object
+      required: [serviceName]
+      properties:
+        serviceCategoryId: { type: integer, nullable: true }
+        serviceName: { type: string }
+        serviceDescription: { type: string, nullable: true }
+        serviceOwnerTeamId: { type: integer, nullable: true }
+    UserCreateRequest:
+      type: object
+      required: [fullName, emailAddress, password]
+      properties:
+        fullName: { type: string }
+        emailAddress: { type: string }
+        password: { type: string }
+        internalTeamId: { type: integer, nullable: true }
+        isAdmin: { type: boolean }
+    MeasureCategoryCreateRequest:
+      type: object
+      required: [categoryCode, categoryName]
+      properties:
+        categoryCode: { type: string }
+        categoryName: { type: string }
+    MeasurementUnitCreateRequest:
+      type: object
+      required: [unitCode, unitName]
+      properties:
+        unitCode: { type: string }
+        unitName: { type: string }
+        unitSymbol: { type: string, nullable: true }
+    MeasurementFrequencyCreateRequest:
+      type: object
+      required: [frequencyCode, frequencyName]
+      properties:
+        frequencyCode: { type: string }
+        frequencyName: { type: string }
+    MeasureCreateRequest:
+      type: object
+      required: [measureName]
+      properties:
+        measureCategoryId: { type: integer, nullable: true }
+        measureName: { type: string }
+        measureDescription: { type: string, nullable: true }
+        measurementUnitId: { type: integer, nullable: true }
+        targetValue: { type: string, nullable: true, description: "Decimal as string e.g. '99.9500'" }
+        thresholdValue: { type: string, nullable: true }
+        formula: { type: string, nullable: true, description: "Markdown formula/calculation method" }
+        measurementSource: { type: string, nullable: true }
+        measurementFrequencyId: { type: integer, nullable: true }
+        reportingPeriod: { type: string, nullable: true }
+        sortOrder: { type: integer, default: 0 }
+    RaciAssignment:
+      type: object
+      required: [roleCode]
+      properties:
+        roleCode: { type: string, enum: [R, A, C, I] }
+        userAccountId: { type: integer, nullable: true }
+        internalTeamId: { type: integer, nullable: true }
+        clientId: { type: integer, nullable: true }
+        supplierId: { type: integer, nullable: true }
+        notes: { type: string, nullable: true }
+    PartyLink:
+      type: object
+      required: [partyType, roleLabel]
+      properties:
+        partyType: { type: string, enum: [CLIENT, SUPPLIER, TEAM] }
+        roleLabel: { type: string }
+        clientId: { type: integer, nullable: true }
+        internalTeamId: { type: integer, nullable: true }
+        supplierId: { type: integer, nullable: true }
+        notes: { type: string, nullable: true }
+    AgreementCreateRequest:
+      type: object
+      required: [agreementTypeCode, agreementCode, agreementTitle, versionTitle]
+      properties:
+        agreementTypeCode: { type: string, enum: [SLA, OLA] }
+        agreementCode: { type: string }
+        agreementTitle: { type: string }
+        clientId: { type: integer, nullable: true }
+        owningTeamId: { type: integer, nullable: true }
+        versionTitle: { type: string }
+        summaryOfChanges: { type: string, nullable: true }
+        documentBody: { type: string, nullable: true }
+        documentFormatCode: { type: string, enum: [MARKDOWN, HTML, TEXT], default: MARKDOWN }
+        effectiveFrom: { type: string, format: date, nullable: true }
+        reviewDueDate: { type: string, format: date, nullable: true }
+        ownerUserId: { type: integer, nullable: true }
+        serviceIds:
+          type: array
+          items: { type: integer }
+        partyLinks:
+          type: array
+          items:
+            $ref: '#/components/schemas/PartyLink'
+        raciAssignments:
+          type: array
+          items:
+            $ref: '#/components/schemas/RaciAssignment'
+    CloneVersionRequest:
+      type: object
+      properties:
+        sourceVersionId: { type: integer, nullable: true }
+        versionTitle: { type: string, nullable: true }
+        summaryOfChanges: { type: string, nullable: true }
+    AgreementVersionUpdateRequest:
+      type: object
+      required: [versionTitle]
+      properties:
+        versionTitle: { type: string }
+        summaryOfChanges: { type: string, nullable: true }
+        documentBody: { type: string, nullable: true }
+        documentFormatCode: { type: string, enum: [MARKDOWN, HTML, TEXT], default: MARKDOWN }
+        effectiveFrom: { type: string, format: date, nullable: true }
+        reviewDueDate: { type: string, format: date, nullable: true }
+        ownerUserId: { type: integer, nullable: true }
+        serviceIds:
+          type: array
+          items: { type: integer }
+        partyLinks:
+          type: array
+          items:
+            $ref: '#/components/schemas/PartyLink'
+    RaciUpdateRequest:
+      type: object
+      required: [assignments]
+      properties:
+        assignments:
+          type: array
+          items:
+            $ref: '#/components/schemas/RaciAssignment'
+    VersionStatusTransitionRequest:
+      type: object
+      required: [statusCode]
+      properties:
+        statusCode:
+          type: string
+          enum: [DRAFT, UNDER_REVIEW, RETIRED]
+        comment:
+          type: string
+          nullable: true
+        approverUserIds:
+          type: array
+          items: { type: integer }
+    ApprovalDecisionRequest:
+      type: object
+      required: [decision]
+      properties:
+        decision:
+          type: string
+          enum: [APPROVED, REJECTED, RETURNED_FOR_REWORK]
+        comment:
+          type: string
+          nullable: true

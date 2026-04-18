@@ -1,0 +1,10 @@
+.env
+node_modules
+dist
+coverage
+.DS_Store
+.idea
+.vscode
+*.log
+apps/web/dist
+packages/db/migrations/meta

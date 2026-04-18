@@ -1,0 +1,25 @@
+{
+  "name": "@application-ola-sla/api",
+  "version": "0.0.1",
+  "type": "module",
+  "scripts": {
+    "dev": "bun --watch src/index.ts",
+    "start": "bun src/index.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@application-ola-sla/db": "workspace:*",
+    "@application-ola-sla/shared": "workspace:*",
+    "@elysiajs/cors": "^1.2.0",
+    "@elysiajs/jwt": "^1.2.0",
+    "@elysiajs/swagger": "^1.2.0",
+    "drizzle-orm": "^0.39.1",
+    "elysia": "^1.2.0",
+    "mysql2": "^3.12.0",
+    "yaml": "^2.6.1"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "name": "application-ola-sla",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:api": "bun run --cwd apps/api dev",
+    "dev:web": "bun run --cwd apps/web dev",
+    "build:web": "bun run --cwd apps/web build",
+    "typecheck": "bun run --cwd apps/api typecheck && bun run --cwd apps/web typecheck",
+    "lint": "bun run --cwd apps/web lint && bun run --cwd apps/api lint",
+    "db:init": "bun run --cwd apps/api src/index.ts --init-db"
+  }
+}

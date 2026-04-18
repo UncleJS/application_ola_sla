@@ -1,0 +1,17 @@
+[Unit]
+Description=application-ola-sla MariaDB container
+After=application-ola-sla-pod.service
+
+[Container]
+Image=docker.io/library/mariadb:11.4
+ContainerName=application-ola-sla-db
+Pod=application-ola-sla-pod.pod
+Volume=application-ola-sla-db.volume:/var/lib/mysql:Z
+EnvironmentFile=%h/0_opencode/application_ola_sla/.env
+Environment=TZ=UTC
+
+[Service]
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
