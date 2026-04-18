@@ -1,10 +1,35 @@
+# Environment files — repo-local .env only; never commit secrets
 .env
+.env.*
+!.env.example
+
+# Dependencies and build output
 node_modules
 dist
 coverage
+apps/web/dist
+
+# Database migration metadata
+packages/db/migrations/meta
+
+# Credential and secret files
+*.pem
+*.key
+*.p12
+*.pfx
+*.cert
+*.crt
+*.secrets.json
+*.secrets.yaml
+*.secrets.yml
+config.local.*
+*.local.env
+secrets/
+credentials/
+private/
+
+# OS and editor artefacts
 .DS_Store
 .idea
 .vscode
 *.log
-apps/web/dist
-packages/db/migrations/meta

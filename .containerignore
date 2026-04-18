@@ -7,3 +7,11 @@ build
 coverage
 *.log
 .env
+
+# Host-side ops scripts — not needed inside the container image
+scripts/install.sh
+scripts/uninstall.sh
+scripts/start.sh
+scripts/stop.sh
+scripts/status.sh
+scripts/logs.sh
