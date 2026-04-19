@@ -43,10 +43,6 @@ export function App() {
         element={<ProtectedLayout><VersionEditorPage /></ProtectedLayout>}
       />
       <Route
-        path="/master/organisations"
-        element={<Navigate to="/master/customers" replace />}
-      />
-      <Route
         path="/master/:entity"
         element={<ProtectedLayout><MasterPage /></ProtectedLayout>}
       />

@@ -53,6 +53,9 @@ export function VersionEditorPage() {
   const [measureRaciDraft, setMeasureRaciDraft] = useState<Record<number, RaciRowDraft[]>>({})
   const [expandedMeasureId, setExpandedMeasureId] = useState<number | null>(null)
 
+  // Approvers (explicit picker — separate from RACI)
+  const [selectedApproverIds, setSelectedApproverIds] = useState<number[]>([])
+
   // Dialogs
   const [submitConfirm, setSubmitConfirm] = useState(false)
   const [approveConfirm, setApproveConfirm] = useState(false)
@@ -81,8 +84,8 @@ export function VersionEditorPage() {
         summaryOfChanges: v.summaryOfChanges ?? '',
         documentBody: v.documentBody ?? '',
         documentFormatCode: v.documentFormatCode ?? 'MARKDOWN',
-        effectiveFrom: v.effectiveFrom ?? '',
-        reviewDueDate: v.reviewDueDate ?? '',
+        effectiveFrom: v.effectiveFrom ? v.effectiveFrom.slice(0, 10) : '',
+        reviewDueDate: v.reviewDueDate ? v.reviewDueDate.slice(0, 10) : '',
         ownerUserId: v.ownerUserId ? String(v.ownerUserId) : '',
       })
       setServiceIds((v.services ?? []).map((s: any) => s.serviceId))
@@ -140,16 +143,18 @@ export function VersionEditorPage() {
 
   // ── Status transitions ────────────────────────────────────────────────────
   async function submitForReview() {
-    const approverIds = versionRaci
-      .filter((r) => r.roleCode === 'A' && r.stakeholderType === 'user' && r.entityId)
-      .map((r) => Number(r.entityId))
-    if (approverIds.length === 0) {
-      setError('Add at least one Accountable (A) user row to the RACI and save it before submitting for review.')
+    const hasAccountableTeam = versionRaci.some((r) => r.roleCode === 'A' && r.stakeholderType === 'team' && r.entityId)
+    if (!hasAccountableTeam) {
+      setError('Add at least one Accountable (A) team row to the RACI and save it before submitting for review.')
+      return
+    }
+    if (selectedApproverIds.length === 0) {
+      setError('Select at least one approver before submitting for review.')
       return
     }
     setBusy(true)
     try {
-      await api.transitionStatus(Number(versionId), { statusCode: 'UNDER_REVIEW', approverUserIds: approverIds })
+      await api.transitionStatus(Number(versionId), { statusCode: 'UNDER_REVIEW', approverUserIds: selectedApproverIds })
       await load()
       await reloadBootstrap()
       showToast('Submitted for review.')
@@ -270,6 +275,10 @@ export function VersionEditorPage() {
   const canSubmit = ['DRAFT', 'REJECTED', 'RETURNED_FOR_REWORK'].includes(version.statusCode)
   const canDecide = version.statusCode === 'UNDER_REVIEW'
 
+  const clientName = bootstrap?.masterData?.clients?.find(
+    (c: any) => c.clientId === agreement?.clientId
+  )?.clientName
+
   return (
     <div className="space-y-6">
       {/* Breadcrumb */}
@@ -285,6 +294,9 @@ export function VersionEditorPage() {
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-xl font-bold text-foreground">{agreement?.agreementCode} · {version.versionTitle}</h1>
         <StatusBadge status={version.statusCode} />
+        {clientName && (
+          <span className="text-sm text-foreground/70">Client: <span className="text-foreground font-medium">{clientName}</span></span>
+        )}
         {!canEdit && (
           <span className="text-xs text-amber-400">This version is read-only in status {version.statusCode}.</span>
         )}
@@ -359,6 +371,7 @@ export function VersionEditorPage() {
               onChange={setVersionRaci}
               onSave={saveRaci}
               busy={busy}
+              canEdit={canEdit}
             />
           </div>
 
@@ -380,9 +393,34 @@ export function VersionEditorPage() {
 
             <div className="space-y-2 border-t border-border/40 pt-3">
               {canSubmit && (
-                <Button className="w-full" disabled={busy} onClick={() => setSubmitConfirm(true)}>
-                  Submit for Review
-                </Button>
+                <>
+                  {/* Approver picker */}
+                  <div className="space-y-1">
+                    <p className="text-xs text-foreground/70 font-medium">Approvers</p>
+                    <div className="max-h-40 overflow-y-auto rounded border border-border bg-background p-2 space-y-1">
+                      {(masterData.users ?? []).map((u: any) => (
+                        <label key={u.userAccountId} className="flex items-center gap-2 text-sm cursor-pointer hover:text-foreground text-foreground/80">
+                          <input
+                            type="checkbox"
+                            className="accent-primary"
+                            checked={selectedApproverIds.includes(u.userAccountId)}
+                            onChange={(e) =>
+                              setSelectedApproverIds((prev) =>
+                                e.target.checked
+                                  ? [...prev, u.userAccountId]
+                                  : prev.filter((id) => id !== u.userAccountId)
+                              )
+                            }
+                          />
+                          {u.fullName}
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                  <Button className="w-full" disabled={busy} onClick={() => setSubmitConfirm(true)}>
+                    Submit for Review
+                  </Button>
+                </>
               )}
               {canDecide && (
                 <>
@@ -528,7 +566,7 @@ export function VersionEditorPage() {
       <ConfirmDialog
         open={submitConfirm}
         title="Submit for review?"
-        message="This will move the version to UNDER_REVIEW and notify all assigned Accountable users. Make sure the RACI is saved first."
+        message="This will move the version to UNDER_REVIEW and notify the selected approvers. Make sure the RACI is saved first."
         confirmLabel="Submit for Review"
         onConfirm={submitForReview}
         onCancel={() => setSubmitConfirm(false)}
@@ -652,6 +690,7 @@ function MeasureRow({ measure, canEdit, busy, expanded, onToggle, onEdit, onDele
             onChange={onRaciChange}
             onSave={onRaciSave}
             busy={busy}
+            canEdit={canEdit}
           />
         </div>
       )}

@@ -10,9 +10,10 @@ interface RaciBuilderProps {
   onChange: (draft: RaciRowDraft[]) => void
   onSave: () => Promise<void>
   busy: boolean
+  canEdit?: boolean
 }
 
-export function RaciBuilder({ draft, onChange, onSave, busy }: RaciBuilderProps) {
+export function RaciBuilder({ draft, onChange, onSave, busy, canEdit = true }: RaciBuilderProps) {
   const { entityOptions } = useApp()
 
   function addRow() {
@@ -43,6 +44,7 @@ export function RaciBuilder({ draft, onChange, onSave, busy }: RaciBuilderProps)
             <Select
               className="w-14 text-xs"
               value={row.roleCode}
+              disabled={!canEdit}
               onChange={(e) => updateRow(idx, { roleCode: e.target.value as RaciRoleCode })}
             >
               <option value="R">R</option>
@@ -55,12 +57,12 @@ export function RaciBuilder({ draft, onChange, onSave, busy }: RaciBuilderProps)
             <Select
               className="w-32 text-xs"
               value={row.stakeholderType}
+              disabled={!canEdit}
               onChange={(e) => updateRow(idx, { stakeholderType: e.target.value as StakeholderType })}
             >
               <option value="user">User</option>
               <option value="team">Team</option>
-              <option value="organisation">Organisation</option>
-              <option value="customer">Customer</option>
+              <option value="client">Client</option>
               <option value="supplier">Supplier</option>
             </Select>
 
@@ -68,6 +70,7 @@ export function RaciBuilder({ draft, onChange, onSave, busy }: RaciBuilderProps)
             <Select
               className="min-w-[140px] flex-1 text-xs"
               value={row.entityId}
+              disabled={!canEdit}
               onChange={(e) => updateRow(idx, { entityId: e.target.value })}
             >
               <option value="">Select…</option>
@@ -81,37 +84,44 @@ export function RaciBuilder({ draft, onChange, onSave, busy }: RaciBuilderProps)
               className="min-w-[100px] flex-1 text-xs"
               value={row.notes}
               placeholder="Notes (optional)"
+              disabled={!canEdit}
               onChange={(e) => updateRow(idx, { notes: e.target.value })}
             />
 
-            {/* Remove */}
-            <button
-              type="button"
-              className="shrink-0 rounded-md border border-red-800/50 bg-red-900/30 px-2 py-1 text-xs text-foreground hover:brightness-110"
-              onClick={() => removeRow(idx)}
-            >
-              ✕
-            </button>
+            {/* Remove — hidden when read-only */}
+            {canEdit && (
+              <button
+                type="button"
+                className="shrink-0 rounded-md border border-red-800/50 bg-red-900/30 px-2 py-1 text-xs text-foreground hover:brightness-110"
+                onClick={() => removeRow(idx)}
+              >
+                ✕
+              </button>
+            )}
           </div>
         ))
       )}
 
       <div className="flex items-center gap-2 pt-1">
-        <button
-          type="button"
-          className="rounded-md border border-border bg-background-elevated px-3 py-1.5 text-xs text-foreground hover:brightness-110 transition"
-          onClick={addRow}
-        >
-          + Add row
-        </button>
-        <Button
-          type="button"
-          className="text-xs"
-          disabled={busy || draft.length === 0}
-          onClick={() => void onSave()}
-        >
-          Save RACI
-        </Button>
+        {canEdit && (
+          <>
+            <button
+              type="button"
+              className="rounded-md border border-border bg-background-elevated px-3 py-1.5 text-xs text-foreground hover:brightness-110 transition"
+              onClick={addRow}
+            >
+              + Add row
+            </button>
+            <Button
+              type="button"
+              className="text-xs"
+              disabled={busy || draft.length === 0}
+              onClick={() => void onSave()}
+            >
+              Save RACI
+            </Button>
+          </>
+        )}
       </div>
     </div>
   )

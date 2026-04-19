@@ -25,7 +25,8 @@ export function AgreementsPage() {
     const q = search.toLowerCase()
     const matchSearch = !q ||
       a.agreement_code?.toLowerCase().includes(q) ||
-      a.agreement_title?.toLowerCase().includes(q)
+      a.agreement_title?.toLowerCase().includes(q) ||
+      a.client_name?.toLowerCase().includes(q)
     const matchStatus = !statusFilter || a.status_code === statusFilter
     const matchType = !typeFilter || a.agreement_type_code === typeFilter
     return matchSearch && matchStatus && matchType
@@ -89,6 +90,7 @@ export function AgreementsPage() {
                   <th className="px-4 py-3 font-semibold text-foreground">Code</th>
                   <th className="px-4 py-3 font-semibold text-foreground">Title</th>
                   <th className="px-4 py-3 font-semibold text-foreground">Type</th>
+                  <th className="px-4 py-3 font-semibold text-foreground">Client</th>
                   <th className="px-4 py-3 font-semibold text-foreground">Status</th>
                   <th className="px-4 py-3 font-semibold text-foreground">Effective From</th>
                   <th className="px-4 py-3 font-semibold text-foreground">Review Due</th>
@@ -106,10 +108,11 @@ export function AgreementsPage() {
                     <td className="px-4 py-3 font-mono text-xs font-medium text-foreground">{item.agreement_code}</td>
                     <td className="px-4 py-3 text-foreground">{item.agreement_title}</td>
                     <td className="px-4 py-3 text-foreground">{item.agreement_type_code}</td>
+                    <td className="px-4 py-3 text-foreground/70">{item.client_name ?? '—'}</td>
                     <td className="px-4 py-3"><StatusBadge status={item.status_code} /></td>
                     <td className="px-4 py-3 text-foreground/70">{item.effective_from ?? '—'}</td>
                     <td className="px-4 py-3 text-foreground/70">{item.review_due_date ?? '—'}</td>
-                    <td className="px-4 py-3 text-foreground/70">{item.owning_team ?? '—'}</td>
+                    <td className="px-4 py-3 text-foreground/70">{item.owning_team_name ?? '—'}</td>
                     <td className="px-4 py-3">
                       <span className="text-primary text-sm hover:underline">View →</span>
                     </td>

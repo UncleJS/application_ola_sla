@@ -31,7 +31,14 @@ export function ServiceMultiSelect({ value, onChange }: ServiceMultiSelectProps)
     .map((s) => s.serviceName)
 
   return (
-    <div className="relative">
+    <div
+      className="relative"
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+          setOpen(false)
+        }
+      }}
+    >
       <button
         type="button"
         className={cn(
@@ -39,7 +46,6 @@ export function ServiceMultiSelect({ value, onChange }: ServiceMultiSelectProps)
           open && 'border-primary',
         )}
         onClick={() => setOpen((v) => !v)}
-        onBlur={() => setTimeout(() => setOpen(false), 200)}
       >
         <span className={selectedLabels.length === 0 ? 'text-foreground/50' : ''}>
           {selectedLabels.length === 0

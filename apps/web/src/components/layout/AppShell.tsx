@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useRef, useEffect } from 'react'
 import { Link, NavLink, useNavigate } from 'react-router-dom'
 import type { ReactNode } from 'react'
 import { useApp } from '../../context/AppContext'
@@ -21,6 +21,17 @@ export function AppShell({ children }: { children: ReactNode }) {
   const { user, logout, error, setError } = useApp()
   const navigate = useNavigate()
   const [masterOpen, setMasterOpen] = useState(false)
+  const masterRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    function handleOutsideClick(e: MouseEvent) {
+      if (masterRef.current && !masterRef.current.contains(e.target as Node)) {
+        setMasterOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', handleOutsideClick)
+    return () => document.removeEventListener('mousedown', handleOutsideClick)
+  }, [])
 
   function handleLogout() {
     logout()
@@ -43,11 +54,10 @@ export function AppShell({ children }: { children: ReactNode }) {
             <NavLink to="/agreements" className={({ isActive }: { isActive: boolean }) => navLinkClass({ isActive })}>Agreements</NavLink>
 
             {/* Master Data dropdown */}
-            <div className="relative">
+            <div className="relative" ref={masterRef}>
               <button
                 className={cn('px-3 py-2 rounded-md text-sm font-medium transition hover:bg-background-elevated text-foreground flex items-center gap-1', masterOpen && 'bg-background-elevated')}
                 onClick={() => setMasterOpen((v) => !v)}
-                onBlur={() => setTimeout(() => setMasterOpen(false), 150)}
               >
                 Master Data
                 <span className="text-xs">▾</span>

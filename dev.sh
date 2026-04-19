@@ -37,7 +37,8 @@ podman rm -f \
   ${PROJECT_NAME}-db >/dev/null 2>&1 || true
 podman volume rm -f ${PROJECT_NAME}-dev >/dev/null 2>&1 || true
 podman volume rm -f systemd-${PROJECT_NAME}-dev >/dev/null 2>&1 || true
-podman volume rm -f systemd-${PROJECT_NAME}-db >/dev/null 2>&1 || true
+# NOTE: DB volume (systemd-${PROJECT_NAME}-db) is intentionally NOT removed here.
+# Deleting it would destroy all database data. The DB volume persists across rebuilds.
 
 podman build -f "${PROJECT_ROOT}/Containerfile.dev" -t "localhost/${PROJECT_NAME}-dev:latest" "${PROJECT_ROOT}"
 

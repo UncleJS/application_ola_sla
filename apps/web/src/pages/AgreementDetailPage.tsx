@@ -18,6 +18,15 @@ export function AgreementDetailPage() {
   const userMap = Object.fromEntries(
     (bootstrap?.masterData?.users ?? []).map((u: any) => [u.userAccountId, u.fullName])
   )
+  const teamMap = Object.fromEntries(
+    (bootstrap?.masterData?.internalTeams ?? []).map((t: any) => [t.internalTeamId, t.teamName])
+  )
+  const clientMap = Object.fromEntries(
+    (bootstrap?.masterData?.clients ?? []).map((c: any) => [c.clientId, c.clientName])
+  )
+  const supplierMap = Object.fromEntries(
+    (bootstrap?.masterData?.suppliers ?? []).map((s: any) => [s.supplierId, s.supplierName])
+  )
 
   async function loadAgreement() {
     if (!id) return
@@ -96,6 +105,9 @@ export function AgreementDetailPage() {
             version={version}
             agreementId={agmt.agreementId}
             userMap={userMap}
+            teamMap={teamMap}
+            clientMap={clientMap}
+            supplierMap={supplierMap}
             onNavigate={() => navigate(`/agreements/${agmt.agreementId}/versions/${version.agreementVersionId}/edit`)}
           />
         ))}
@@ -130,10 +142,13 @@ export function AgreementDetailPage() {
   )
 }
 
-function VersionRow({ version, userMap, onNavigate }: {
+function VersionRow({ version, userMap, teamMap, clientMap, supplierMap, onNavigate }: {
   version: any
   agreementId: number
   userMap: Record<string, string>
+  teamMap: Record<string, string>
+  clientMap: Record<string, string>
+  supplierMap: Record<string, string>
   onNavigate: () => void
 }) {
   const [expanded, setExpanded] = useState(false)
@@ -186,9 +201,9 @@ function VersionRow({ version, userMap, onNavigate }: {
               <div className="flex flex-wrap gap-2">
                 {(version.raciAssignments ?? []).map((r: any, i: number) => {
                   const target = r.userAccountId ? (userMap[r.userAccountId] ?? `user#${r.userAccountId}`)
-                    : r.internalTeamId ? `team#${r.internalTeamId}`
-                    : r.clientId ? `client#${r.clientId}`
-                    : r.supplierId ? `supp#${r.supplierId}` : '—'
+                    : r.internalTeamId ? (teamMap[r.internalTeamId] ?? `team#${r.internalTeamId}`)
+                    : r.clientId ? (clientMap[r.clientId] ?? `client#${r.clientId}`)
+                    : r.supplierId ? (supplierMap[r.supplierId] ?? `supp#${r.supplierId}`) : '—'
                   return (
                     <span key={r.agreementRaciId ?? i} className="rounded border border-border px-2 py-0.5 text-xs text-foreground">
                       <span className="font-bold">{r.roleCode}</span> · {target}

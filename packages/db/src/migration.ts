@@ -258,7 +258,7 @@ export const migrationStatements = [
       a.agreement_code,
       a.agreement_title,
       at.type_code AS agreement_type_code,
-      cl.client_name AS customer_name,
+      cl.client_name AS client_name,
       it.team_name AS owning_team_name,
       av.agreement_version_id,
       av.version_number,
