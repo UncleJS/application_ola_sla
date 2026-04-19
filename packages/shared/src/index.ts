@@ -12,13 +12,26 @@ export const APPROVAL_STATUSES = ['PENDING', 'APPROVED', 'REJECTED', 'RETURNED_F
 export const RACI_ROLES = ['R', 'A', 'C', 'I'] as const
 export const DOCUMENT_FORMATS = ['MARKDOWN', 'HTML', 'TEXT'] as const
 
+// ── Team role codes (user's role within their team) ───────────────────────────
+export const TEAM_ROLE_CODES = [
+  'SNR_MANAGER',
+  'MANAGER',
+  'TEAM_LEAD',
+  'PRIMARY_ENGINEER',
+  'SECONDARY_ENGINEER',
+] as const
+
 export type AgreementTypeCode = (typeof AGREEMENT_TYPES)[number]
 export type AgreementStatusCode = (typeof AGREEMENT_STATUSES)[number]
 export type ApprovalStatusCode = (typeof APPROVAL_STATUSES)[number]
 export type RaciRoleCode = (typeof RACI_ROLES)[number]
 export type DocumentFormatCode = (typeof DOCUMENT_FORMATS)[number]
+export type TeamRoleCode = (typeof TEAM_ROLE_CODES)[number]
 
-export type PartyType = 'CUSTOMER' | 'SUPPLIER' | 'TEAM' | 'ORGANISATION'
+// RACI stakeholder types — users are excluded; only teams, clients, suppliers
+export type RaciStakeholderType = 'team' | 'client' | 'supplier'
+
+export type PartyType = 'CLIENT' | 'SUPPLIER' | 'TEAM'
 
 export interface AuthUser {
   userAccountId: number
@@ -32,12 +45,55 @@ export interface MasterRecord {
   label: string
 }
 
+// ── Org hierarchy types ───────────────────────────────────────────────────────
+
+export interface TeamRole {
+  teamRoleId: number
+  roleCode: TeamRoleCode
+  roleName: string
+  sortOrder: number
+}
+
+export interface BusinessUnit {
+  buId: number
+  clientId: number
+  clientName?: string
+  buName: string
+  buCode: string
+  description: string | null
+  archivedAt: string | null
+}
+
+export interface InternalTeam {
+  internalTeamId: number
+  buId: number | null
+  buName?: string | null
+  clientId?: number | null
+  clientName?: string | null
+  teamName: string
+  description: string | null
+  archivedAt: string | null
+}
+
+export interface UserRecord {
+  userAccountId: number
+  fullName: string
+  emailAddress: string
+  internalTeamId: number | null
+  teamName?: string | null
+  teamRoleId: number | null
+  teamRoleName?: string | null
+  isAdmin: number
+  archivedAt: string | null
+}
+
+// ── RACI — teams only (no user assignments) ───────────────────────────────────
+
 export interface RaciAssignmentInput {
   roleCode: RaciRoleCode
-  userAccountId?: number | null
+  /** Team responsible/accountable/consulted/informed */
   internalTeamId?: number | null
-  organisationId?: number | null
-  customerId?: number | null
+  clientId?: number | null
   supplierId?: number | null
   notes?: string | null
 }
@@ -45,12 +101,13 @@ export interface RaciAssignmentInput {
 export interface PartyLinkInput {
   partyType: PartyType
   roleLabel: string
-  organisationId?: number | null
-  customerId?: number | null
+  clientId?: number | null
   internalTeamId?: number | null
   supplierId?: number | null
   notes?: string | null
 }
+
+// ── Agreement version — ownership is team-based ───────────────────────────────
 
 export interface AgreementVersionPayload {
   versionTitle: string
@@ -59,7 +116,7 @@ export interface AgreementVersionPayload {
   documentFormatCode?: DocumentFormatCode
   effectiveFrom?: string | null
   reviewDueDate?: string | null
-  ownerUserId?: number | null
+  ownerTeamId?: number | null       // was ownerUserId
   serviceIds?: number[]
   partyLinks?: PartyLinkInput[]
 }
@@ -68,7 +125,7 @@ export interface AgreementCreatePayload extends AgreementVersionPayload {
   agreementTypeCode: AgreementTypeCode
   agreementCode: string
   agreementTitle: string
-  customerId?: number | null
+  clientId?: number | null
   owningTeamId?: number | null
   raciAssignments?: RaciAssignmentInput[]
 }
@@ -102,10 +159,8 @@ export interface MeasurementFrequency {
 export interface MeasureRaciAssignment {
   agreementMeasureRaciId?: number
   roleCode: RaciRoleCode
-  userAccountId?: number | null
   internalTeamId?: number | null
-  organisationId?: number | null
-  customerId?: number | null
+  clientId?: number | null
   supplierId?: number | null
   notes?: string | null
 }

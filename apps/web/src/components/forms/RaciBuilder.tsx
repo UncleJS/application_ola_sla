@@ -60,7 +60,6 @@ export function RaciBuilder({ draft, onChange, onSave, busy, canEdit = true }: R
               disabled={!canEdit}
               onChange={(e) => updateRow(idx, { stakeholderType: e.target.value as StakeholderType })}
             >
-              <option value="user">User</option>
               <option value="team">Team</option>
               <option value="client">Client</option>
               <option value="supplier">Supplier</option>

@@ -4,7 +4,7 @@ import { ApiClient } from '../lib/api'
 
 const API_URL = 'http://127.0.0.1:10201'
 
-export type StakeholderType = 'user' | 'team' | 'client' | 'supplier'
+export type StakeholderType = 'team' | 'client' | 'supplier'
 export type RaciRoleCode = 'R' | 'A' | 'C' | 'I'
 
 export interface RaciRowDraft {
@@ -16,10 +16,9 @@ export interface RaciRowDraft {
 }
 
 export function assignmentToDraft(r: any, idx: number): RaciRowDraft {
-  let stakeholderType: StakeholderType = 'user'
+  let stakeholderType: StakeholderType = 'team'
   let entityId = ''
-  if (r.userAccountId) { stakeholderType = 'user'; entityId = String(r.userAccountId) }
-  else if (r.internalTeamId) { stakeholderType = 'team'; entityId = String(r.internalTeamId) }
+  if (r.internalTeamId) { stakeholderType = 'team'; entityId = String(r.internalTeamId) }
   else if (r.clientId) { stakeholderType = 'client'; entityId = String(r.clientId) }
   else if (r.supplierId) { stakeholderType = 'supplier'; entityId = String(r.supplierId) }
   return { rowKey: `loaded-${idx}-${r.roleCode}`, roleCode: r.roleCode, stakeholderType, entityId, notes: r.notes ?? '' }
@@ -28,7 +27,6 @@ export function assignmentToDraft(r: any, idx: number): RaciRowDraft {
 export function draftRowToAssignment(row: RaciRowDraft) {
   return {
     roleCode: row.roleCode,
-    userAccountId: row.stakeholderType === 'user' && row.entityId ? Number(row.entityId) : null,
     internalTeamId: row.stakeholderType === 'team' && row.entityId ? Number(row.entityId) : null,
     clientId: row.stakeholderType === 'client' && row.entityId ? Number(row.entityId) : null,
     supplierId: row.stakeholderType === 'supplier' && row.entityId ? Number(row.entityId) : null,
@@ -37,7 +35,7 @@ export function draftRowToAssignment(row: RaciRowDraft) {
 }
 
 export function newRaciRow(): RaciRowDraft {
-  return { rowKey: `new-${Date.now()}-${Math.random().toString(36).slice(2)}`, roleCode: 'R', stakeholderType: 'user', entityId: '', notes: '' }
+  return { rowKey: `new-${Date.now()}-${Math.random().toString(36).slice(2)}`, roleCode: 'R', stakeholderType: 'team', entityId: '', notes: '' }
 }
 
 interface AppContextValue {
@@ -110,7 +108,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
   function entityOptions(type: StakeholderType): { id: string; label: string }[] {
     if (!bootstrap) return []
     switch (type) {
-      case 'user': return (bootstrap.masterData?.users ?? []).map((u: any) => ({ id: String(u.userAccountId), label: u.fullName }))
       case 'team': return (bootstrap.masterData?.internalTeams ?? []).map((t: any) => ({ id: String(t.internalTeamId), label: t.teamName }))
       case 'client': return (bootstrap.masterData?.clients ?? []).map((c: any) => ({ id: String(c.clientId), label: c.clientName }))
       case 'supplier': return (bootstrap.masterData?.suppliers ?? []).map((s: any) => ({ id: String(s.supplierId), label: s.supplierName }))

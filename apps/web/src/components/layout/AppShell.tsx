@@ -7,6 +7,7 @@ import { cn } from '../../lib/utils'
 const MASTER_LINKS = [
   { label: 'Users', to: '/master/users' },
   { label: 'Clients', to: '/master/clients' },
+  { label: 'Business Units', to: '/master/business-units' },
   { label: 'Client Areas', to: '/master/client-areas' },
   { label: 'Teams', to: '/master/teams' },
   { label: 'Suppliers', to: '/master/suppliers' },

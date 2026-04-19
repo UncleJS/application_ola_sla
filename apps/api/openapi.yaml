@@ -1,8 +1,14 @@
 openapi: 3.1.0
 info:
   title: Agreement Management Repository API
-  version: 0.2.0
-  description: API for governing SLA and OLA documents, versions, approvals, RACI assignments, measures/KPIs, and audit history.
+  version: 0.3.0
+  description: |
+    Spec-first governance API for SLA and OLA agreements.
+
+    **Org hierarchy:** client → business_unit → internal_team → user (with team role)
+
+    **RACI rule:** Users are login-only. ALL RACI roles (R, A, C, I) must target a team,
+    client, or supplier. User assignments are not accepted.
 servers:
   - url: http://127.0.0.1:10201
 security:
@@ -48,10 +54,63 @@ paths:
   /bootstrap:
     get:
       tags: [Bootstrap]
-      summary: Return lookup and master data (includes measure category/unit/frequency lookups)
+      summary: Return lookup and master data (includes businessUnits and teamRoles)
       responses:
         '200':
           description: Bootstrap data
+
+  # ── Business Units ──────────────────────────────────────────────────────────
+  /master/business-units:
+    get:
+      tags: [Master Data]
+      summary: List all active business units
+      responses:
+        '200':
+          description: Business unit list
+    post:
+      tags: [Master Data]
+      summary: Create a business unit under a client
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BusinessUnitCreateRequest'
+      responses:
+        '201':
+          description: Created
+  /master/business-units/{buId}:
+    put:
+      tags: [Master Data]
+      summary: Update a business unit
+      parameters:
+        - $ref: '#/components/parameters/BuId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BusinessUnitCreateRequest'
+      responses:
+        '200':
+          description: Updated
+  /master/business-units/{buId}/archive:
+    post:
+      tags: [Master Data]
+      summary: Archive a business unit
+      parameters:
+        - $ref: '#/components/parameters/BuId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArchiveRequest'
+      responses:
+        '200':
+          description: Archived
+
+  # ── Clients ─────────────────────────────────────────────────────────────────
   /master/clients:
     post:
       tags: [Master Data]
@@ -154,10 +213,12 @@ paths:
       responses:
         '200':
           description: Archived
+
+  # ── Teams ────────────────────────────────────────────────────────────────────
   /master/teams:
     post:
       tags: [Master Data]
-      summary: Create an internal team
+      summary: Create an internal team (buId required for new teams)
       requestBody:
         required: true
         content:
@@ -167,6 +228,46 @@ paths:
       responses:
         '201':
           description: Created
+  /master/teams/{internalTeamId}:
+    put:
+      tags: [Master Data]
+      summary: Update an internal team
+      parameters:
+        - name: internalTeamId
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalTeamCreateRequest'
+      responses:
+        '200':
+          description: Updated
+  /master/teams/{internalTeamId}/archive:
+    post:
+      tags: [Master Data]
+      summary: Archive an internal team
+      parameters:
+        - name: internalTeamId
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArchiveRequest'
+      responses:
+        '200':
+          description: Archived
+
+  # ── Suppliers ────────────────────────────────────────────────────────────────
   /master/suppliers:
     post:
       tags: [Master Data]
@@ -206,10 +307,12 @@ paths:
       responses:
         '201':
           description: Created
+
+  # ── Users ────────────────────────────────────────────────────────────────────
   /master/users:
     post:
       tags: [Master Data]
-      summary: Create a local user
+      summary: Create a user (login identity); assign to team and role within that team
       requestBody:
         required: true
         content:
@@ -219,6 +322,46 @@ paths:
       responses:
         '201':
           description: Created
+  /master/users/{userId}:
+    put:
+      tags: [Master Data]
+      summary: Update a user
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserUpdateRequest'
+      responses:
+        '200':
+          description: Updated
+  /master/users/{userId}/archive:
+    post:
+      tags: [Master Data]
+      summary: Archive a user
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArchiveRequest'
+      responses:
+        '200':
+          description: Archived
+
+  # ── Measure lookups ──────────────────────────────────────────────────────────
   /master/measure-categories:
     get:
       tags: [Master Data]
@@ -276,6 +419,8 @@ paths:
       responses:
         '201':
           description: Created
+
+  # ── Agreements ────────────────────────────────────────────────────────────────
   /agreements:
     get:
       tags: [Agreements]
@@ -362,7 +507,7 @@ paths:
   /agreement-versions/{agreementVersionId}/raci:
     put:
       tags: [Agreements]
-      summary: Replace version-level RACI assignments (requires exactly one Accountable)
+      summary: Replace version-level RACI assignments. Exactly one Accountable required. Teams only — users are not valid RACI targets.
       parameters:
         - $ref: '#/components/parameters/AgreementVersionId'
       requestBody:
@@ -455,7 +600,7 @@ paths:
   /agreement-versions/{agreementVersionId}/measures/{measureId}/raci:
     put:
       tags: [Measures]
-      summary: Replace all RACI assignments for a measure (requires exactly one Accountable)
+      summary: Replace all RACI assignments for a measure. Exactly one Accountable required. Teams only.
       parameters:
         - $ref: '#/components/parameters/AgreementVersionId'
         - $ref: '#/components/parameters/MeasureId'
@@ -492,6 +637,7 @@ paths:
       responses:
         '200':
           description: Audit entries
+
 components:
   securitySchemes:
     bearerAuth:
@@ -499,6 +645,12 @@ components:
       scheme: bearer
       bearerFormat: JWT
   parameters:
+    BuId:
+      name: buId
+      in: path
+      required: true
+      schema:
+        type: integer
     AgreementId:
       name: agreementId
       in: path
@@ -526,12 +678,19 @@ components:
           type: string
         password:
           type: string
-    OrganisationCreateRequest:
+    ArchiveRequest:
       type: object
-      required: [clientName]
-      description: "Deprecated — use ClientCreateRequest. Kept as schema alias."
       properties:
-        clientName: { type: string }
+        reason: { type: string, nullable: true }
+
+    # ── Org hierarchy ──────────────────────────────────────────────────────────
+    BusinessUnitCreateRequest:
+      type: object
+      required: [clientId, buName]
+      properties:
+        clientId: { type: integer, description: "Client that owns this BU" }
+        buName: { type: string }
+        description: { type: string, nullable: true }
     ClientCreateRequest:
       type: object
       required: [clientName]
@@ -545,15 +704,13 @@ components:
         clientId: { type: integer }
         areaName: { type: string }
         areaType: { type: string, nullable: true }
-    ArchiveRequest:
-      type: object
-      properties:
-        reason: { type: string, nullable: true }
     InternalTeamCreateRequest:
       type: object
       required: [teamName]
+      description: "buId is required for new teams; nullable only for migration of legacy data."
       properties:
         teamName: { type: string }
+        buId: { type: integer, nullable: true, description: "Business unit that owns this team" }
         description: { type: string, nullable: true }
     SupplierCreateRequest:
       type: object
@@ -574,6 +731,8 @@ components:
         serviceName: { type: string }
         serviceDescription: { type: string, nullable: true }
         serviceOwnerTeamId: { type: integer, nullable: true }
+
+    # ── Users — login only; carry a team role ──────────────────────────────────
     UserCreateRequest:
       type: object
       required: [fullName, emailAddress, password]
@@ -581,8 +740,20 @@ components:
         fullName: { type: string }
         emailAddress: { type: string }
         password: { type: string }
-        internalTeamId: { type: integer, nullable: true }
+        internalTeamId: { type: integer, nullable: true, description: "Team this user belongs to" }
+        teamRoleId: { type: integer, nullable: true, description: "Role within the team (Snr Manager, Manager, etc.)" }
         isAdmin: { type: boolean }
+    UserUpdateRequest:
+      type: object
+      required: [fullName, emailAddress]
+      properties:
+        fullName: { type: string }
+        emailAddress: { type: string }
+        password: { type: string, nullable: true }
+        internalTeamId: { type: integer, nullable: true }
+        teamRoleId: { type: integer, nullable: true }
+
+    # ── Measure lookup schemas ─────────────────────────────────────────────────
     MeasureCategoryCreateRequest:
       type: object
       required: [categoryCode, categoryName]
@@ -617,12 +788,14 @@ components:
         measurementFrequencyId: { type: integer, nullable: true }
         reportingPeriod: { type: string, nullable: true }
         sortOrder: { type: integer, default: 0 }
+
+    # ── RACI — teams only, no user assignments ─────────────────────────────────
     RaciAssignment:
       type: object
       required: [roleCode]
+      description: "Exactly one target (internalTeamId, clientId, or supplierId) must be set. userAccountId is NOT accepted."
       properties:
         roleCode: { type: string, enum: [R, A, C, I] }
-        userAccountId: { type: integer, nullable: true }
         internalTeamId: { type: integer, nullable: true }
         clientId: { type: integer, nullable: true }
         supplierId: { type: integer, nullable: true }
@@ -637,6 +810,8 @@ components:
         internalTeamId: { type: integer, nullable: true }
         supplierId: { type: integer, nullable: true }
         notes: { type: string, nullable: true }
+
+    # ── Agreements — ownership is team-based ───────────────────────────────────
     AgreementCreateRequest:
       type: object
       required: [agreementTypeCode, agreementCode, agreementTitle, versionTitle]
@@ -652,7 +827,7 @@ components:
         documentFormatCode: { type: string, enum: [MARKDOWN, HTML, TEXT], default: MARKDOWN }
         effectiveFrom: { type: string, format: date, nullable: true }
         reviewDueDate: { type: string, format: date, nullable: true }
-        ownerUserId: { type: integer, nullable: true }
+        ownerTeamId: { type: integer, nullable: true, description: "Team responsible for this version" }
         serviceIds:
           type: array
           items: { type: integer }
@@ -680,7 +855,7 @@ components:
         documentFormatCode: { type: string, enum: [MARKDOWN, HTML, TEXT], default: MARKDOWN }
         effectiveFrom: { type: string, format: date, nullable: true }
         reviewDueDate: { type: string, format: date, nullable: true }
-        ownerUserId: { type: integer, nullable: true }
+        ownerTeamId: { type: integer, nullable: true, description: "Team responsible for this version" }
         serviceIds:
           type: array
           items: { type: integer }

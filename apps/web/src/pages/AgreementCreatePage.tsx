@@ -19,8 +19,8 @@ const emptyForm = {
   documentBody: '# New agreement\n\nDocument body in markdown.',
   effectiveFrom: '',
   reviewDueDate: '',
-  ownerUserId: '',
-  accountableUserId: '',
+  ownerTeamId: '',
+  accountableTeamId: '',
   serviceIds: [] as number[],
 }
 
@@ -34,7 +34,6 @@ export function AgreementCreatePage() {
 
   const clients = bootstrap?.masterData?.clients ?? []
   const teams = bootstrap?.masterData?.internalTeams ?? []
-  const users = bootstrap?.masterData?.users ?? []
 
   function patch(updates: Partial<typeof emptyForm>) {
     setForm((f) => ({ ...f, ...updates }))
@@ -60,7 +59,7 @@ export function AgreementCreatePage() {
   function validate() {
     if (!form.agreementCode.trim()) return 'Agreement code is required.'
     if (!form.agreementTitle.trim()) return 'Agreement title is required.'
-    if (!form.accountableUserId) return 'Accountable user is required. Select a user to set the initial RACI Accountable.'
+    if (!form.accountableTeamId) return 'Accountable team is required. Select a team to set the initial RACI Accountable.'
     return null
   }
 
@@ -84,9 +83,9 @@ export function AgreementCreatePage() {
         documentFormatCode: 'MARKDOWN',
         effectiveFrom: form.effectiveFrom || null,
         reviewDueDate: form.reviewDueDate || null,
-        ownerUserId: form.ownerUserId ? Number(form.ownerUserId) : null,
+        ownerTeamId: form.ownerTeamId ? Number(form.ownerTeamId) : null,
         serviceIds: form.serviceIds,
-        raciAssignments: [{ roleCode: 'A', userAccountId: Number(form.accountableUserId) }],
+        raciAssignments: [{ roleCode: 'A', internalTeamId: Number(form.accountableTeamId) }],
       })
       await reloadBootstrap()
       navigate(`/agreements/${detail.agreement.agreementId}/versions/${detail.versions[0].agreementVersionId}/edit`)
@@ -174,24 +173,24 @@ export function AgreementCreatePage() {
             <DateOnlyInput className="mt-1" value={form.reviewDueDate} onChange={(v) => patch({ reviewDueDate: v })} />
           </label>
           <label className="block text-sm text-foreground">
-            Owner
-            <Select className="mt-1" value={form.ownerUserId} onChange={(e) => patch({ ownerUserId: e.target.value })}>
+            Owner Team
+            <Select className="mt-1" value={form.ownerTeamId} onChange={(e) => patch({ ownerTeamId: e.target.value })}>
               <option value="">None</option>
-              {users.map((u: any) => <option key={u.userAccountId} value={u.userAccountId}>{u.fullName}</option>)}
+              {teams.map((t: any) => <option key={t.internalTeamId} value={t.internalTeamId}>{t.teamName}</option>)}
             </Select>
           </label>
           <label className="block text-sm text-foreground">
-            Accountable <span className="text-red-400">*</span>
+            Accountable Team <span className="text-red-400">*</span>
             <Select
-              className={`mt-1 ${!form.accountableUserId ? 'border-red-500/60' : ''}`}
-              value={form.accountableUserId}
-              onChange={(e) => patch({ accountableUserId: e.target.value })}
+              className={`mt-1 ${!form.accountableTeamId ? 'border-red-500/60' : ''}`}
+              value={form.accountableTeamId}
+              onChange={(e) => patch({ accountableTeamId: e.target.value })}
             >
-              <option value="">— select user (required) —</option>
-              {users.map((u: any) => <option key={u.userAccountId} value={u.userAccountId}>{u.fullName}</option>)}
+              <option value="">— select team (required) —</option>
+              {teams.map((t: any) => <option key={t.internalTeamId} value={t.internalTeamId}>{t.teamName}</option>)}
             </Select>
-            {users.length === 0 && (
-              <p className="mt-1 text-xs text-amber-400">No users found. Create a user in Master Data → Users first.</p>
+            {teams.length === 0 && (
+              <p className="mt-1 text-xs text-amber-400">No teams found. Create a team in Master Data → Teams first.</p>
             )}
           </label>
           <label className="block text-sm text-foreground sm:col-span-2">

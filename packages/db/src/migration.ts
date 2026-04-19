@@ -496,4 +496,88 @@ export const migrationStatements = [
   // 5. Drop old tables (order matters — customer before organisation)
   `DROP TABLE IF EXISTS customer`,
   `DROP TABLE IF EXISTS organisation`,
+
+  // ── Schema evolution: RACI & ownership redesign ───────────────────────────
+
+  // team_role lookup
+  `CREATE TABLE IF NOT EXISTS team_role (
+    team_role_id INT AUTO_INCREMENT PRIMARY KEY,
+    role_code VARCHAR(50) NOT NULL UNIQUE,
+    role_name VARCHAR(100) NOT NULL,
+    sort_order INT NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,
+  `INSERT IGNORE INTO team_role (role_code, role_name, sort_order) VALUES
+    ('SNR_MANAGER', 'Snr Manager', 1),
+    ('MANAGER', 'Manager', 2),
+    ('TEAM_LEAD', 'Team Lead', 3),
+    ('PRIMARY_ENGINEER', 'Primary Engineer', 4),
+    ('SECONDARY_ENGINEER', 'Secondary Engineer', 5)`,
+
+  // business_unit — owned by a client
+  `CREATE TABLE IF NOT EXISTS business_unit (
+    bu_id INT AUTO_INCREMENT PRIMARY KEY,
+    client_id INT NOT NULL,
+    bu_name VARCHAR(200) NOT NULL,
+    bu_code VARCHAR(50) NOT NULL,
+    description TEXT NULL,
+    archived_at DATETIME NULL,
+    archived_reason VARCHAR(255) NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_bu_client FOREIGN KEY (client_id) REFERENCES client(client_id)
+  )`,
+
+  // Seed one default BU per active client (idempotent — only inserts if no BU for that client yet)
+  `INSERT INTO business_unit (client_id, bu_name, bu_code)
+    SELECT c.client_id,
+           CONCAT(c.client_name, ' - Default BU'),
+           CONCAT(SUBSTR(c.client_code, 1, 40), '-default')
+    FROM client c
+    WHERE c.archived_at IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM business_unit b WHERE b.client_id = c.client_id
+      )`,
+
+  // Add bu_id to internal_team (nullable; enforce via UI/API for new records)
+  `ALTER TABLE internal_team ADD COLUMN IF NOT EXISTS bu_id INT NULL`,
+  `ALTER TABLE internal_team DROP FOREIGN KEY IF EXISTS fk_team_bu`,
+  `ALTER TABLE internal_team ADD CONSTRAINT fk_team_bu FOREIGN KEY (bu_id) REFERENCES business_unit(bu_id)`,
+
+  // Add team_role_id to user_account
+  `ALTER TABLE user_account ADD COLUMN IF NOT EXISTS team_role_id INT NULL`,
+  `ALTER TABLE user_account DROP FOREIGN KEY IF EXISTS fk_user_team_role`,
+  `ALTER TABLE user_account ADD CONSTRAINT fk_user_team_role FOREIGN KEY (team_role_id) REFERENCES team_role(team_role_id)`,
+
+  // Migrate existing agreement_raci: copy user's team into internal_team_id where blank, then drop user col
+  `UPDATE agreement_raci ar
+     INNER JOIN user_account ua ON ua.user_account_id = ar.user_account_id
+   SET ar.internal_team_id = COALESCE(ar.internal_team_id, ua.internal_team_id)
+   WHERE ar.user_account_id IS NOT NULL`,
+  `ALTER TABLE agreement_raci DROP FOREIGN KEY IF EXISTS fk_agreement_raci_user`,
+  `ALTER TABLE agreement_raci DROP COLUMN IF EXISTS user_account_id`,
+
+  // Migrate existing agreement_measure_raci similarly
+  `UPDATE agreement_measure_raci amr
+     INNER JOIN user_account ua ON ua.user_account_id = amr.user_account_id
+   SET amr.internal_team_id = COALESCE(amr.internal_team_id, ua.internal_team_id)
+   WHERE amr.user_account_id IS NOT NULL`,
+  `ALTER TABLE agreement_measure_raci DROP FOREIGN KEY IF EXISTS fk_measure_raci_user`,
+  `ALTER TABLE agreement_measure_raci DROP COLUMN IF EXISTS user_account_id`,
+
+  // agreement_version: rename owner_user_id → owner_team_id, approved_by_user_id → approved_by_team_id
+  `ALTER TABLE agreement_version DROP FOREIGN KEY IF EXISTS fk_agreement_version_owner`,
+  `ALTER TABLE agreement_version DROP FOREIGN KEY IF EXISTS fk_agreement_version_approved_by`,
+  `ALTER TABLE agreement_version CHANGE COLUMN IF EXISTS owner_user_id owner_team_id INT NULL`,
+  `ALTER TABLE agreement_version CHANGE COLUMN IF EXISTS approved_by_user_id approved_by_team_id INT NULL`,
+  `ALTER TABLE agreement_version DROP FOREIGN KEY IF EXISTS fk_agreement_version_owner_team`,
+  `ALTER TABLE agreement_version ADD CONSTRAINT fk_agreement_version_owner_team FOREIGN KEY (owner_team_id) REFERENCES internal_team(internal_team_id)`,
+  `ALTER TABLE agreement_version DROP FOREIGN KEY IF EXISTS fk_agreement_version_approved_by_team`,
+  `ALTER TABLE agreement_version ADD CONSTRAINT fk_agreement_version_approved_by_team FOREIGN KEY (approved_by_team_id) REFERENCES internal_team(internal_team_id)`,
+
+  // agreement_review_schedule: rename review_owner_user_id → review_owner_team_id
+  `ALTER TABLE agreement_review_schedule DROP FOREIGN KEY IF EXISTS fk_review_schedule_owner`,
+  `ALTER TABLE agreement_review_schedule CHANGE COLUMN IF EXISTS review_owner_user_id review_owner_team_id INT NULL`,
+  `ALTER TABLE agreement_review_schedule DROP FOREIGN KEY IF EXISTS fk_review_schedule_owner_team`,
+  `ALTER TABLE agreement_review_schedule ADD CONSTRAINT fk_review_schedule_owner_team FOREIGN KEY (review_owner_team_id) REFERENCES internal_team(internal_team_id)`,
 ]

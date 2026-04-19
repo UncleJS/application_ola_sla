@@ -68,6 +68,13 @@ const ENTITY_CONFIGS: Record<string, EntityConfig> = {
     columns: [
       { key: 'fullName', label: 'Full Name' },
       { key: 'emailAddress', label: 'Email' },
+      {
+        key: 'teamRoleId',
+        label: 'Team Role',
+        lookupKey: 'teamRoles',
+        lookupIdField: 'teamRoleId',
+        lookupLabelField: 'roleName',
+      },
     ],
     fields: [
       { key: 'fullName', label: 'Full Name', required: true },
@@ -88,18 +95,29 @@ const ENTITY_CONFIGS: Record<string, EntityConfig> = {
         editOptional: true,
         editPlaceholder: 'Re-enter new password (if changing)',
       },
+      {
+        key: 'teamRoleId',
+        label: 'Team Role',
+        type: 'select',
+        nullable: true,
+        optionsSource: 'teamRoles',
+        optionIdField: 'teamRoleId',
+        optionLabelField: 'roleName',
+      },
     ],
     buildBody: (f) => ({
       fullName: f.fullName,
       emailAddress: f.emailAddress,
       password: f.password || 'ChangeMe!2026',
       isAdmin: false,
+      teamRoleId: f.teamRoleId ? Number(f.teamRoleId) : null,
     }),
     editBuildBody: (f) => ({
       fullName: f.fullName,
       emailAddress: f.emailAddress,
       // only send password if the user typed one
       ...(f.password ? { password: f.password } : {}),
+      teamRoleId: f.teamRoleId ? Number(f.teamRoleId) : null,
     }),
   },
 
@@ -158,6 +176,41 @@ const ENTITY_CONFIGS: Record<string, EntityConfig> = {
     }),
   },
 
+  'business-units': {
+    title: 'Business Units',
+    apiPath: '/master/business-units',
+    bootstrapKey: 'businessUnits',
+    idField: 'buId',
+    columns: [
+      { key: 'buName', label: 'Name' },
+      {
+        key: 'clientId',
+        label: 'Client',
+        lookupKey: 'clients',
+        lookupIdField: 'clientId',
+        lookupLabelField: 'clientName',
+      },
+    ],
+    fields: [
+      {
+        key: 'clientId',
+        label: 'Client',
+        type: 'select',
+        required: true,
+        optionsSource: 'clients',
+        optionIdField: 'clientId',
+        optionLabelField: 'clientName',
+      },
+      { key: 'buName', label: 'Business Unit Name', required: true },
+      { key: 'description', label: 'Description', type: 'textarea' },
+    ],
+    buildBody: (f) => ({
+      clientId: Number(f.clientId),
+      buName: f.buName,
+      description: f.description || null,
+    }),
+  },
+
   teams: {
     title: 'Internal Teams',
     apiPath: '/master/teams',
@@ -166,12 +219,28 @@ const ENTITY_CONFIGS: Record<string, EntityConfig> = {
     columns: [
       { key: 'teamName', label: 'Team Name' },
       { key: 'description', label: 'Description' },
+      {
+        key: 'buId',
+        label: 'Business Unit',
+        lookupKey: 'businessUnits',
+        lookupIdField: 'buId',
+        lookupLabelField: 'buName',
+      },
     ],
     fields: [
       { key: 'teamName', label: 'Team Name', required: true },
       { key: 'description', label: 'Description', type: 'textarea' },
+      {
+        key: 'buId',
+        label: 'Business Unit',
+        type: 'select',
+        nullable: true,
+        optionsSource: 'businessUnits',
+        optionIdField: 'buId',
+        optionLabelField: 'buName',
+      },
     ],
-    buildBody: (f) => ({ teamName: f.teamName, description: f.description || null }),
+    buildBody: (f) => ({ teamName: f.teamName, description: f.description || null, buId: f.buId ? Number(f.buId) : null }),
   },
 
   suppliers: {

@@ -86,7 +86,7 @@ export function VersionEditorPage() {
         documentFormatCode: v.documentFormatCode ?? 'MARKDOWN',
         effectiveFrom: v.effectiveFrom ? v.effectiveFrom.slice(0, 10) : '',
         reviewDueDate: v.reviewDueDate ? v.reviewDueDate.slice(0, 10) : '',
-        ownerUserId: v.ownerUserId ? String(v.ownerUserId) : '',
+        ownerTeamId: v.ownerTeamId ? String(v.ownerTeamId) : '',
       })
       setServiceIds((v.services ?? []).map((s: any) => s.serviceId))
       setVersionRaci((v.raciAssignments ?? []).map(assignmentToDraft))
@@ -115,7 +115,7 @@ export function VersionEditorPage() {
         ...versionForm,
         effectiveFrom: versionForm.effectiveFrom || null,
         reviewDueDate: versionForm.reviewDueDate || null,
-        ownerUserId: versionForm.ownerUserId ? Number(versionForm.ownerUserId) : null,
+        ownerTeamId: versionForm.ownerTeamId ? Number(versionForm.ownerTeamId) : null,
         serviceIds,
       })
       await reloadBootstrap()
@@ -325,11 +325,11 @@ export function VersionEditorPage() {
           </label>
 
           <label className="block text-sm text-foreground">
-            Owner
-            <Select className="mt-1" value={versionForm.ownerUserId} onChange={(e) => setVersionForm((f: any) => ({ ...f, ownerUserId: e.target.value }))} disabled={!canEdit}>
+            Owner Team
+            <Select className="mt-1" value={versionForm.ownerTeamId} onChange={(e) => setVersionForm((f: any) => ({ ...f, ownerTeamId: e.target.value }))} disabled={!canEdit}>
               <option value="">None</option>
-              {(masterData.users ?? []).map((u: any) => (
-                <option key={u.userAccountId} value={u.userAccountId}>{u.fullName}</option>
+              {(masterData.internalTeams ?? []).map((t: any) => (
+                <option key={t.internalTeamId} value={t.internalTeamId}>{t.teamName}</option>
               ))}
             </Select>
           </label>

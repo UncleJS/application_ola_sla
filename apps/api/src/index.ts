@@ -24,6 +24,7 @@ import {
   agreementVersion,
   approvalStatus,
   auditLog,
+  businessUnit,
   client,
   clientArea,
   documentFormat,
@@ -36,6 +37,7 @@ import {
   service,
   serviceCategory,
   supplier,
+  teamRole,
   userAccount,
 } from '@application-ola-sla/db'
 import {
@@ -141,6 +143,27 @@ async function generateClientCode(clientName: string, excludeClientId?: number):
   return `${base}-${n}`
 }
 
+/** Generate a unique buCode based on BU name, with collision handling */
+async function generateBuCode(buName: string, excludeBuId?: number): Promise<string> {
+  const base = toSlug(buName) || `bu-${Date.now()}`
+
+  const existing = await db
+    .select({ buId: businessUnit.buId, buCode: businessUnit.buCode })
+    .from(businessUnit)
+    .where(isNull(businessUnit.archivedAt))
+
+  const usedCodes = new Set(
+    existing
+      .filter((r) => excludeBuId === undefined || r.buId !== excludeBuId)
+      .map((r) => r.buCode),
+  )
+
+  if (!usedCodes.has(base)) return base
+  let n = 2
+  while (usedCodes.has(`${base}-${n}`)) n++
+  return `${base}-${n}`
+}
+
 /** Generate a unique supplierCode based on supplier name, with collision handling */
 async function generateSupplierCode(supplierName: string, excludeSupplierId?: number): Promise<string> {
   const base = toSlug(supplierName) || `supplier-${Date.now()}`
@@ -231,6 +254,9 @@ async function initializeDatabase() {
         'Duplicate foreign key',
         'Duplicate key on write or update',
         'already exists',
+        // Data-migration UPDATEs reference columns that are subsequently dropped;
+        // on re-runs the column is gone — this is expected and safe to skip.
+        'Unknown column',
       ].some((snippet) => message.includes(snippet))
 
       if (!ignorable) {
@@ -303,10 +329,10 @@ function requireExactlyOneAccountable(assignments: Array<Record<string, unknown>
 }
 
 function ensureAssignableTarget(entry: Record<string, unknown>) {
-  const candidates = ['userAccountId', 'internalTeamId', 'clientId', 'supplierId']
+  const candidates = ['internalTeamId', 'clientId', 'supplierId']
   const assigned = candidates.filter((field) => entry[field] !== undefined && entry[field] !== null)
   if (assigned.length === 0) {
-    throw new HttpError(422, 'Each RACI assignment must target a user, team, client, or supplier.')
+    throw new HttpError(422, 'Each RACI assignment must target a team, client, or supplier.')
   }
 }
 
@@ -331,7 +357,7 @@ async function queryRows<T extends RowDataPacket[]>(statement: string) {
 async function getBootstrapPayload() {
   await reconcileActiveVersions()
 
-  const [clients, clientAreas, teams, suppliers, categories, services, users, agreements, dueReviews, pendingApprovals, audit, measureCats, measureUnits, measureFreqs] = await Promise.all([
+  const [clients, clientAreas, teams, suppliers, categories, services, users, agreements, dueReviews, pendingApprovals, audit, measureCats, measureUnits, measureFreqs, businessUnits, teamRoles] = await Promise.all([
     db.select().from(client).where(isNull(client.archivedAt)),
     db.select().from(clientArea).where(isNull(clientArea.archivedAt)),
     db.select().from(internalTeam).where(isNull(internalTeam.archivedAt)),
@@ -343,6 +369,7 @@ async function getBootstrapPayload() {
       fullName: userAccount.fullName,
       emailAddress: userAccount.emailAddress,
       internalTeamId: userAccount.internalTeamId,
+      teamRoleId: userAccount.teamRoleId,
       isAdmin: userAccount.isAdmin,
     }).from(userAccount).where(isNull(userAccount.archivedAt)),
     queryRows('SELECT * FROM vw_current_agreements ORDER BY updated_at DESC'),
@@ -352,6 +379,8 @@ async function getBootstrapPayload() {
     db.select().from(measureCategory).where(isNull(measureCategory.archivedAt)),
     db.select().from(measurementUnit).where(isNull(measurementUnit.archivedAt)),
     db.select().from(measurementFrequency).where(isNull(measurementFrequency.archivedAt)),
+    db.select().from(businessUnit).where(isNull(businessUnit.archivedAt)),
+    db.select().from(teamRole),
   ])
 
   return {
@@ -365,11 +394,13 @@ async function getBootstrapPayload() {
     masterData: {
       clients,
       clientAreas,
+      businessUnits,
       internalTeams: teams,
       suppliers,
       serviceCategories: categories,
       services,
       users,
+      teamRoles,
       measureCategories: measureCats,
       measurementUnits: measureUnits,
       measurementFrequencies: measureFreqs,
@@ -419,7 +450,7 @@ async function getAgreementDetail(agreementId: number) {
       isCurrent: agreementVersion.isCurrent,
       createdAt: agreementVersion.createdAt,
       updatedAt: agreementVersion.updatedAt,
-      ownerUserId: agreementVersion.ownerUserId,
+      ownerTeamId: agreementVersion.ownerTeamId,
       statusCode: agreementStatus.statusCode,
       documentFormatCode: documentFormat.formatCode,
     })
@@ -449,7 +480,6 @@ async function getAgreementDetail(agreementId: number) {
             agreementRaciId: agreementRaci.agreementRaciId,
             roleCode: raciRole.roleCode,
             roleName: raciRole.roleName,
-            userAccountId: agreementRaci.userAccountId,
             internalTeamId: agreementRaci.internalTeamId,
             clientId: agreementRaci.clientId,
             supplierId: agreementRaci.supplierId,
@@ -515,7 +545,6 @@ async function getAgreementDetail(agreementId: number) {
             agreementMeasureRaciId: agreementMeasureRaci.agreementMeasureRaciId,
             roleCode: raciRole.roleCode,
             roleName: raciRole.roleName,
-            userAccountId: agreementMeasureRaci.userAccountId,
             internalTeamId: agreementMeasureRaci.internalTeamId,
             clientId: agreementMeasureRaci.clientId,
             supplierId: agreementMeasureRaci.supplierId,
@@ -611,12 +640,11 @@ async function replaceVersionRaci(connection: PoolConnection, agreementVersionId
     ensureAssignableTarget(assignment)
     await connection.execute(
       `INSERT INTO agreement_raci
-        (agreement_version_id, raci_role_id, user_account_id, internal_team_id, client_id, supplier_id, notes)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        (agreement_version_id, raci_role_id, internal_team_id, client_id, supplier_id, notes)
+       VALUES (?, ?, ?, ?, ?, ?)`,
       [
         agreementVersionId,
         lookups.raciRoles[String(assignment.roleCode)],
-        assignment.userAccountId ?? null,
         assignment.internalTeamId ?? null,
         assignment.clientId ?? null,
         assignment.supplierId ?? null,
@@ -634,12 +662,11 @@ async function replaceMeasureRaci(connection: PoolConnection, measureId: number,
     ensureAssignableTarget(assignment)
     await connection.execute(
       `INSERT INTO agreement_measure_raci
-        (agreement_measure_id, raci_role_id, user_account_id, internal_team_id, client_id, supplier_id, notes)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        (agreement_measure_id, raci_role_id, internal_team_id, client_id, supplier_id, notes)
+       VALUES (?, ?, ?, ?, ?, ?)`,
       [
         measureId,
         lookups.raciRoles[String(assignment.roleCode)],
-        assignment.userAccountId ?? null,
         assignment.internalTeamId ?? null,
         assignment.clientId ?? null,
         assignment.supplierId ?? null,
@@ -808,6 +835,7 @@ const app = new Elysia()
       const result = await db.insert(internalTeam).values({
         teamName: body.teamName,
         description: body.description ?? null,
+        buId: body.buId ?? null,
       })
       const internalTeamId = extractInsertId(result)
       await writeAudit('internal_team', internalTeamId, 'CREATE', authUser?.userAccountId ?? null, null, body)
@@ -818,6 +846,7 @@ const app = new Elysia()
       body: t.Object({
         teamName: t.String(),
         description: t.Optional(t.Nullable(t.String())),
+        buId: t.Optional(t.Nullable(t.Numeric())),
       }),
     },
   )
@@ -900,6 +929,7 @@ const app = new Elysia()
         emailAddress: body.emailAddress,
         passwordHash,
         internalTeamId: body.internalTeamId ?? null,
+        teamRoleId: body.teamRoleId ?? null,
         isAdmin: body.isAdmin ? 1 : 0,
       })
       const userAccountId = extractInsertId(result)
@@ -916,6 +946,7 @@ const app = new Elysia()
         emailAddress: t.String(),
         password: t.String(),
         internalTeamId: t.Optional(t.Nullable(t.Numeric())),
+        teamRoleId: t.Optional(t.Nullable(t.Numeric())),
         isAdmin: t.Optional(t.Boolean()),
       }),
     },
@@ -1036,10 +1067,10 @@ const app = new Elysia()
     const id = Number(params.id)
     const [old] = await db.select().from(internalTeam).where(eq(internalTeam.internalTeamId, id)).limit(1)
     if (!old) { set.status = 404; return { error: 'Not found' } }
-    await db.update(internalTeam).set({ teamName: body.teamName, description: body.description ?? null, updatedAt: sql`UTC_TIMESTAMP()` }).where(eq(internalTeam.internalTeamId, id))
+    await db.update(internalTeam).set({ teamName: body.teamName, description: body.description ?? null, buId: body.buId ?? null, updatedAt: sql`UTC_TIMESTAMP()` }).where(eq(internalTeam.internalTeamId, id))
     await writeAudit('internal_team', id, 'UPDATE', authUser?.userAccountId ?? null, old, body)
     return { ok: true }
-  }, { body: t.Object({ teamName: t.String(), description: t.Optional(t.Nullable(t.String())) }) })
+  }, { body: t.Object({ teamName: t.String(), description: t.Optional(t.Nullable(t.String())), buId: t.Optional(t.Nullable(t.Numeric())) }) })
   .post('/master/teams/:id/archive', async ({ params, body, authUser, set }) => {
     const id = Number(params.id)
     const [old] = await db.select().from(internalTeam).where(eq(internalTeam.internalTeamId, id)).limit(1)
@@ -1109,18 +1140,64 @@ const app = new Elysia()
     const id = Number(params.id)
     const [old] = await db.select().from(userAccount).where(eq(userAccount.userAccountId, id)).limit(1)
     if (!old) { set.status = 404; return { error: 'Not found' } }
-    const updates: Record<string, unknown> = { fullName: body.fullName, emailAddress: body.emailAddress, updatedAt: sql`UTC_TIMESTAMP()` }
+    const updates: Record<string, unknown> = { fullName: body.fullName, emailAddress: body.emailAddress, teamRoleId: body.teamRoleId ?? null, updatedAt: sql`UTC_TIMESTAMP()` }
     if (body.password) updates.passwordHash = await hashPassword(body.password)
     await db.update(userAccount).set(updates).where(eq(userAccount.userAccountId, id))
     await writeAudit('user_account', id, 'UPDATE', authUser?.userAccountId ?? null, { fullName: old.fullName, emailAddress: old.emailAddress }, { fullName: body.fullName, emailAddress: body.emailAddress })
     return { ok: true }
-  }, { body: t.Object({ fullName: t.String(), emailAddress: t.String(), password: t.Optional(t.Nullable(t.String())) }) })
+  }, { body: t.Object({ fullName: t.String(), emailAddress: t.String(), password: t.Optional(t.Nullable(t.String())), teamRoleId: t.Optional(t.Nullable(t.Numeric())) }) })
   .post('/master/users/:id/archive', async ({ params, body, authUser, set }) => {
     const id = Number(params.id)
     const [old] = await db.select().from(userAccount).where(eq(userAccount.userAccountId, id)).limit(1)
     if (!old) { set.status = 404; return { error: 'Not found' } }
     await db.update(userAccount).set({ archivedAt: sql`UTC_TIMESTAMP()`, archivedReason: body.reason ?? null }).where(eq(userAccount.userAccountId, id))
     await writeAudit('user_account', id, 'ARCHIVE', authUser?.userAccountId ?? null, { fullName: old.fullName, emailAddress: old.emailAddress }, null)
+    return { ok: true }
+  }, { body: t.Object({ reason: t.Optional(t.Nullable(t.String())) }) })
+
+  // business-units
+  .get('/master/business-units', async () => {
+    const rows = await db.select().from(businessUnit).where(isNull(businessUnit.archivedAt))
+    return { items: rows }
+  })
+  .post(
+    '/master/business-units',
+    async ({ body, authUser, set }) => {
+      const buCode = await generateBuCode(body.buName)
+      const result = await db.insert(businessUnit).values({
+        clientId: body.clientId,
+        buName: body.buName,
+        buCode,
+        description: body.description ?? null,
+      })
+      const buId = extractInsertId(result)
+      await writeAudit('business_unit', buId, 'CREATE', authUser?.userAccountId ?? null, null, body)
+      set.status = 201
+      return { buId }
+    },
+    {
+      body: t.Object({
+        clientId: t.Numeric(),
+        buName: t.String(),
+        description: t.Optional(t.Nullable(t.String())),
+      }),
+    },
+  )
+  .put('/master/business-units/:id', async ({ params, body, authUser, set }) => {
+    const id = Number(params.id)
+    const [old] = await db.select().from(businessUnit).where(eq(businessUnit.buId, id)).limit(1)
+    if (!old) { set.status = 404; return { error: 'Not found' } }
+    const buCode = body.buName !== old.buName ? await generateBuCode(body.buName, id) : old.buCode
+    await db.update(businessUnit).set({ clientId: body.clientId ?? old.clientId, buName: body.buName, buCode, description: body.description ?? null, updatedAt: sql`UTC_TIMESTAMP()` }).where(eq(businessUnit.buId, id))
+    await writeAudit('business_unit', id, 'UPDATE', authUser?.userAccountId ?? null, old, body)
+    return { ok: true }
+  }, { body: t.Object({ clientId: t.Optional(t.Nullable(t.Numeric())), buName: t.String(), description: t.Optional(t.Nullable(t.String())) }) })
+  .post('/master/business-units/:id/archive', async ({ params, body, authUser, set }) => {
+    const id = Number(params.id)
+    const [old] = await db.select().from(businessUnit).where(eq(businessUnit.buId, id)).limit(1)
+    if (!old) { set.status = 404; return { error: 'Not found' } }
+    await db.update(businessUnit).set({ archivedAt: sql`UTC_TIMESTAMP()`, archivedReason: body.reason ?? null }).where(eq(businessUnit.buId, id))
+    await writeAudit('business_unit', id, 'ARCHIVE', authUser?.userAccountId ?? null, old, null)
     return { ok: true }
   }, { body: t.Object({ reason: t.Optional(t.Nullable(t.String())) }) })
 
@@ -1235,7 +1312,7 @@ const app = new Elysia()
 
         const [versionInsert] = await connection.execute(
           `INSERT INTO agreement_version
-            (agreement_id, version_number, agreement_status_id, version_title, summary_of_changes, document_body, document_format_id, effective_from, review_due_date, owner_user_id, is_current, created_by_user_id)
+            (agreement_id, version_number, agreement_status_id, version_title, summary_of_changes, document_body, document_format_id, effective_from, review_due_date, owner_team_id, is_current, created_by_user_id)
            VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
           [
             agreementId,
@@ -1246,7 +1323,7 @@ const app = new Elysia()
             lookups.documentFormats[body.documentFormatCode ?? 'MARKDOWN'],
             body.effectiveFrom ?? null,
             body.reviewDueDate ?? null,
-            body.ownerUserId ?? authUser?.userAccountId ?? null,
+            body.ownerTeamId ?? null,
             authUser?.userAccountId ?? null,
           ],
         )
@@ -1287,7 +1364,7 @@ const app = new Elysia()
         documentFormatCode: t.Optional(t.Union([t.Literal('MARKDOWN'), t.Literal('HTML'), t.Literal('TEXT')])),
         effectiveFrom: t.Optional(t.Nullable(t.String())),
         reviewDueDate: t.Optional(t.Nullable(t.String())),
-        ownerUserId: t.Optional(t.Nullable(t.Numeric())),
+        ownerTeamId: t.Optional(t.Nullable(t.Numeric())),
         serviceIds: t.Optional(t.Array(t.Numeric())),
         partyLinks: t.Optional(
           t.Array(
@@ -1304,7 +1381,6 @@ const app = new Elysia()
         raciAssignments: t.Array(
           t.Object({
             roleCode: t.Union([t.Literal('R'), t.Literal('A'), t.Literal('C'), t.Literal('I')]),
-            userAccountId: t.Optional(t.Nullable(t.Numeric())),
             internalTeamId: t.Optional(t.Nullable(t.Numeric())),
             clientId: t.Optional(t.Nullable(t.Numeric())),
             supplierId: t.Optional(t.Nullable(t.Numeric())),
@@ -1352,7 +1428,7 @@ const app = new Elysia()
         await connection.beginTransaction()
         const [versionInsert] = await connection.execute(
           `INSERT INTO agreement_version
-            (agreement_id, version_number, agreement_status_id, version_title, summary_of_changes, document_body, document_format_id, effective_from, effective_to, review_due_date, owner_user_id, supersedes_version_id, is_current, created_by_user_id)
+            (agreement_id, version_number, agreement_status_id, version_title, summary_of_changes, document_body, document_format_id, effective_from, effective_to, review_due_date, owner_team_id, supersedes_version_id, is_current, created_by_user_id)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
           [
             agreementId,
@@ -1365,7 +1441,7 @@ const app = new Elysia()
             source.effectiveFrom,
             source.effectiveTo,
             source.reviewDueDate,
-            source.ownerUserId,
+            source.ownerTeamId,
             source.agreementVersionId,
             authUser?.userAccountId ?? null,
           ],
@@ -1385,8 +1461,8 @@ const app = new Elysia()
           [newVersionId, source.agreementVersionId],
         )
         await connection.execute(
-          `INSERT INTO agreement_raci (agreement_version_id, raci_role_id, user_account_id, internal_team_id, client_id, supplier_id, notes)
-           SELECT ?, raci_role_id, user_account_id, internal_team_id, client_id, supplier_id, notes
+          `INSERT INTO agreement_raci (agreement_version_id, raci_role_id, internal_team_id, client_id, supplier_id, notes)
+           SELECT ?, raci_role_id, internal_team_id, client_id, supplier_id, notes
            FROM agreement_raci WHERE agreement_version_id = ?`,
           [newVersionId, source.agreementVersionId],
         )
@@ -1399,8 +1475,8 @@ const app = new Elysia()
         )
         // Clone measure RACIs (join on measure_name to map old → new measure IDs)
         await connection.execute(
-          `INSERT INTO agreement_measure_raci (agreement_measure_id, raci_role_id, user_account_id, internal_team_id, client_id, supplier_id, notes)
-           SELECT new_am.agreement_measure_id, amr.raci_role_id, amr.user_account_id, amr.internal_team_id, amr.client_id, amr.supplier_id, amr.notes
+          `INSERT INTO agreement_measure_raci (agreement_measure_id, raci_role_id, internal_team_id, client_id, supplier_id, notes)
+           SELECT new_am.agreement_measure_id, amr.raci_role_id, amr.internal_team_id, amr.client_id, amr.supplier_id, amr.notes
            FROM agreement_measure_raci amr
            INNER JOIN agreement_measure old_am ON old_am.agreement_measure_id = amr.agreement_measure_id AND old_am.agreement_version_id = ?
            INNER JOIN agreement_measure new_am ON new_am.agreement_version_id = ? AND new_am.measure_name = old_am.measure_name`,
@@ -1445,7 +1521,7 @@ const app = new Elysia()
                    document_format_id = ?,
                    effective_from = ?,
                    review_due_date = ?,
-                   owner_user_id = ?,
+                   owner_team_id = ?,
                    updated_at = UTC_TIMESTAMP()
              WHERE agreement_version_id = ?`,
             [
@@ -1455,7 +1531,7 @@ const app = new Elysia()
               lookups.documentFormats[body.documentFormatCode ?? 'MARKDOWN'],
               body.effectiveFrom ?? null,
               body.reviewDueDate ?? null,
-              body.ownerUserId ?? null,
+              body.ownerTeamId ?? null,
               versionId,
             ],
           )
@@ -1484,7 +1560,7 @@ const app = new Elysia()
         documentFormatCode: t.Optional(t.Union([t.Literal('MARKDOWN'), t.Literal('HTML'), t.Literal('TEXT')])),
         effectiveFrom: t.Optional(t.Nullable(t.String())),
         reviewDueDate: t.Optional(t.Nullable(t.String())),
-        ownerUserId: t.Optional(t.Nullable(t.Numeric())),
+        ownerTeamId: t.Optional(t.Nullable(t.Numeric())),
         serviceIds: t.Optional(t.Array(t.Numeric())),
         partyLinks: t.Optional(
           t.Array(
@@ -1527,7 +1603,6 @@ const app = new Elysia()
         assignments: t.Array(
           t.Object({
             roleCode: t.Union([t.Literal('R'), t.Literal('A'), t.Literal('C'), t.Literal('I')]),
-            userAccountId: t.Optional(t.Nullable(t.Numeric())),
             internalTeamId: t.Optional(t.Nullable(t.Numeric())),
             clientId: t.Optional(t.Nullable(t.Numeric())),
             supplierId: t.Optional(t.Nullable(t.Numeric())),
@@ -1652,7 +1727,6 @@ const app = new Elysia()
             .set({
               agreementStatusId: lookups.agreementStatuses.APPROVED,
               approvalDate: sql`UTC_TIMESTAMP()`,
-              approvedByUserId: authUser.userAccountId,
               updatedAt: sql`UTC_TIMESTAMP()`,
             })
             .where(eq(agreementVersion.agreementVersionId, versionId))
@@ -1717,7 +1791,6 @@ const app = new Elysia()
         agreementMeasureRaciId: agreementMeasureRaci.agreementMeasureRaciId,
         roleCode: raciRole.roleCode,
         roleName: raciRole.roleName,
-        userAccountId: agreementMeasureRaci.userAccountId,
         internalTeamId: agreementMeasureRaci.internalTeamId,
         clientId: agreementMeasureRaci.clientId,
         supplierId: agreementMeasureRaci.supplierId,
@@ -1899,7 +1972,6 @@ const app = new Elysia()
         assignments: t.Array(
           t.Object({
             roleCode: t.Union([t.Literal('R'), t.Literal('A'), t.Literal('C'), t.Literal('I')]),
-            userAccountId: t.Optional(t.Nullable(t.Numeric())),
             internalTeamId: t.Optional(t.Nullable(t.Numeric())),
             clientId: t.Optional(t.Nullable(t.Numeric())),
             supplierId: t.Optional(t.Nullable(t.Numeric())),
