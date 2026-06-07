@@ -46,7 +46,10 @@ fi
 # ── Copy quadlets ─────────────────────────────────────────────────────────────
 info "Copying quadlet files → ${SYSTEMD_DIR}/"
 mkdir -p "${SYSTEMD_DIR}"
-cp "${PROJECT_ROOT}/.quadlet"/application-ola-sla-* "${SYSTEMD_DIR}/"
+# Template the repo location into the quadlets so the project works from any path.
+for unit in "${PROJECT_ROOT}/.quadlet"/application-ola-sla-*; do
+  sed "s|__PROJECT_ROOT__|${PROJECT_ROOT}|g" "${unit}" > "${SYSTEMD_DIR}/$(basename "${unit}")"
+done
 
 # ── Build dev image ───────────────────────────────────────────────────────────
 info "Building dev image: ${LOCAL_IMAGE} ..."

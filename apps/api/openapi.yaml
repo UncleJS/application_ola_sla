@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Agreement Management Repository API
-  version: 0.3.0
+  version: 0.4.0
   description: |
     Spec-first governance API for SLA and OLA agreements.
 
@@ -9,6 +9,14 @@ info:
 
     **RACI rule:** Users are login-only. ALL RACI roles (R, A, C, I) must target a team,
     client, or supplier. User assignments are not accepted.
+
+    **Authorization:** all `/master/*` mutations (create, update, archive, restore)
+    require an admin token and return `403` otherwise. Reads require any
+    authenticated user.
+
+    **Archive lifecycle:** records are never hard-deleted. Archive sets
+    `archived_at_UTC`; restore sets it back to NULL. Restore returns `409` when an
+    active record already holds the same unique code/name.
 servers:
   - url: http://127.0.0.1:10201
 security:
@@ -109,6 +117,26 @@ paths:
       responses:
         '200':
           description: Archived
+  /master/business-units/{buId}/restore:
+    post:
+      tags: [Master Data]
+      summary: Restore an archived business unit (sets archived_at_UTC to NULL)
+      parameters:
+        - $ref: '#/components/parameters/BuId'
+      responses:
+        '200':
+          description: Restored
+        '409':
+          description: Not archived, or an active record with the same unique value exists
+
+  # ── Archived master data ─────────────────────────────────────────────────────
+  /master/archived:
+    get:
+      tags: [Master Data]
+      summary: List archived records for every master-data entity
+      responses:
+        '200':
+          description: Archived records grouped per entity
 
   # ── Clients ─────────────────────────────────────────────────────────────────
   /master/clients:
@@ -162,6 +190,21 @@ paths:
       responses:
         '200':
           description: Archived
+  /master/clients/{clientId}/restore:
+    post:
+      tags: [Master Data]
+      summary: Restore an archived client
+      parameters:
+        - name: clientId
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Restored
+        '409':
+          description: Not archived, or an active record with the same unique value exists
   /master/client-areas:
     post:
       tags: [Master Data]
@@ -213,6 +256,21 @@ paths:
       responses:
         '200':
           description: Archived
+  /master/client-areas/{clientAreaId}/restore:
+    post:
+      tags: [Master Data]
+      summary: Restore an archived client area
+      parameters:
+        - name: clientAreaId
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Restored
+        '409':
+          description: Not archived
 
   # ── Teams ────────────────────────────────────────────────────────────────────
   /master/teams:
@@ -266,6 +324,21 @@ paths:
       responses:
         '200':
           description: Archived
+  /master/teams/{internalTeamId}/restore:
+    post:
+      tags: [Master Data]
+      summary: Restore an archived internal team
+      parameters:
+        - name: internalTeamId
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Restored
+        '409':
+          description: Not archived, or an active team with the same name exists
 
   # ── Suppliers ────────────────────────────────────────────────────────────────
   /master/suppliers:
@@ -281,6 +354,59 @@ paths:
       responses:
         '201':
           description: Created
+  /master/suppliers/{supplierId}:
+    put:
+      tags: [Master Data]
+      summary: Update a supplier (supplierCode regenerated automatically)
+      parameters:
+        - name: supplierId
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SupplierCreateRequest'
+      responses:
+        '200':
+          description: Updated
+  /master/suppliers/{supplierId}/archive:
+    post:
+      tags: [Master Data]
+      summary: Archive a supplier
+      parameters:
+        - name: supplierId
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArchiveRequest'
+      responses:
+        '200':
+          description: Archived
+  /master/suppliers/{supplierId}/restore:
+    post:
+      tags: [Master Data]
+      summary: Restore an archived supplier
+      parameters:
+        - name: supplierId
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Restored
+        '409':
+          description: Not archived, or an active record with the same unique value exists
   /master/service-categories:
     post:
       tags: [Master Data]
@@ -294,6 +420,59 @@ paths:
       responses:
         '201':
           description: Created
+  /master/service-categories/{serviceCategoryId}:
+    put:
+      tags: [Master Data]
+      summary: Update a service category
+      parameters:
+        - name: serviceCategoryId
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServiceCategoryUpdateRequest'
+      responses:
+        '200':
+          description: Updated
+  /master/service-categories/{serviceCategoryId}/archive:
+    post:
+      tags: [Master Data]
+      summary: Archive a service category
+      parameters:
+        - name: serviceCategoryId
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArchiveRequest'
+      responses:
+        '200':
+          description: Archived
+  /master/service-categories/{serviceCategoryId}/restore:
+    post:
+      tags: [Master Data]
+      summary: Restore an archived service category
+      parameters:
+        - name: serviceCategoryId
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Restored
+        '409':
+          description: Not archived, or an active record with the same unique value exists
   /master/services:
     post:
       tags: [Master Data]
@@ -307,6 +486,59 @@ paths:
       responses:
         '201':
           description: Created
+  /master/services/{serviceId}:
+    put:
+      tags: [Master Data]
+      summary: Update a service
+      parameters:
+        - name: serviceId
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServiceCreateRequest'
+      responses:
+        '200':
+          description: Updated
+  /master/services/{serviceId}/archive:
+    post:
+      tags: [Master Data]
+      summary: Archive a service
+      parameters:
+        - name: serviceId
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArchiveRequest'
+      responses:
+        '200':
+          description: Archived
+  /master/services/{serviceId}/restore:
+    post:
+      tags: [Master Data]
+      summary: Restore an archived service
+      parameters:
+        - name: serviceId
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Restored
+        '409':
+          description: Not archived, or an active service with the same name exists
 
   # ── Users ────────────────────────────────────────────────────────────────────
   /master/users:
@@ -360,6 +592,21 @@ paths:
       responses:
         '200':
           description: Archived
+  /master/users/{userId}/restore:
+    post:
+      tags: [Master Data]
+      summary: Restore an archived user
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Restored
+        '409':
+          description: Not archived, or an active user with the same email exists
 
   # ── Measure lookups ──────────────────────────────────────────────────────────
   /master/measure-categories:
@@ -381,6 +628,59 @@ paths:
       responses:
         '201':
           description: Created
+  /master/measure-categories/{measureCategoryId}:
+    put:
+      tags: [Master Data]
+      summary: Update a measure category
+      parameters:
+        - name: measureCategoryId
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MeasureCategoryCreateRequest'
+      responses:
+        '200':
+          description: Updated
+  /master/measure-categories/{measureCategoryId}/archive:
+    post:
+      tags: [Master Data]
+      summary: Archive a measure category
+      parameters:
+        - name: measureCategoryId
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArchiveRequest'
+      responses:
+        '200':
+          description: Archived
+  /master/measure-categories/{measureCategoryId}/restore:
+    post:
+      tags: [Master Data]
+      summary: Restore an archived measure category
+      parameters:
+        - name: measureCategoryId
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Restored
+        '409':
+          description: Not archived, or an active record with the same code exists
   /master/measurement-units:
     get:
       tags: [Master Data]
@@ -400,6 +700,59 @@ paths:
       responses:
         '201':
           description: Created
+  /master/measurement-units/{measurementUnitId}:
+    put:
+      tags: [Master Data]
+      summary: Update a measurement unit
+      parameters:
+        - name: measurementUnitId
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MeasurementUnitCreateRequest'
+      responses:
+        '200':
+          description: Updated
+  /master/measurement-units/{measurementUnitId}/archive:
+    post:
+      tags: [Master Data]
+      summary: Archive a measurement unit
+      parameters:
+        - name: measurementUnitId
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArchiveRequest'
+      responses:
+        '200':
+          description: Archived
+  /master/measurement-units/{measurementUnitId}/restore:
+    post:
+      tags: [Master Data]
+      summary: Restore an archived measurement unit
+      parameters:
+        - name: measurementUnitId
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Restored
+        '409':
+          description: Not archived, or an active record with the same code exists
   /master/measurement-frequencies:
     get:
       tags: [Master Data]
@@ -419,12 +772,68 @@ paths:
       responses:
         '201':
           description: Created
+  /master/measurement-frequencies/{measurementFrequencyId}:
+    put:
+      tags: [Master Data]
+      summary: Update a measurement frequency
+      parameters:
+        - name: measurementFrequencyId
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MeasurementFrequencyCreateRequest'
+      responses:
+        '200':
+          description: Updated
+  /master/measurement-frequencies/{measurementFrequencyId}/archive:
+    post:
+      tags: [Master Data]
+      summary: Archive a measurement frequency
+      parameters:
+        - name: measurementFrequencyId
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArchiveRequest'
+      responses:
+        '200':
+          description: Archived
+  /master/measurement-frequencies/{measurementFrequencyId}/restore:
+    post:
+      tags: [Master Data]
+      summary: Restore an archived measurement frequency
+      parameters:
+        - name: measurementFrequencyId
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Restored
+        '409':
+          description: Not archived, or an active record with the same code exists
 
   # ── Agreements ────────────────────────────────────────────────────────────────
   /agreements:
     get:
       tags: [Agreements]
       summary: List agreements
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
       responses:
         '200':
           description: Agreement list
@@ -595,7 +1004,7 @@ paths:
         - $ref: '#/components/parameters/AgreementVersionId'
         - $ref: '#/components/parameters/MeasureId'
       responses:
-        '200':
+        '204':
           description: Deleted
   /agreement-versions/{agreementVersionId}/measures/{measureId}/raci:
     put:
@@ -633,7 +1042,10 @@ paths:
   /audit:
     get:
       tags: [Audit]
-      summary: Return audit log entries
+      summary: Return audit log entries (newest first, paginated)
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
       responses:
         '200':
           description: Audit entries
@@ -669,6 +1081,22 @@ components:
       required: true
       schema:
         type: integer
+    Limit:
+      name: limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+      description: Maximum number of rows to return
+    Offset:
+      name: offset
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 0
+      description: Number of rows to skip
   schemas:
     LoginRequest:
       type: object
@@ -722,6 +1150,12 @@ components:
       type: object
       required: [categoryName]
       properties:
+        categoryName: { type: string }
+    ServiceCategoryUpdateRequest:
+      type: object
+      required: [categoryCode, categoryName]
+      properties:
+        categoryCode: { type: string }
         categoryName: { type: string }
     ServiceCreateRequest:
       type: object
@@ -814,7 +1248,7 @@ components:
     # ── Agreements — ownership is team-based ───────────────────────────────────
     AgreementCreateRequest:
       type: object
-      required: [agreementTypeCode, agreementCode, agreementTitle, versionTitle]
+      required: [agreementTypeCode, agreementCode, agreementTitle, versionTitle, raciAssignments]
       properties:
         agreementTypeCode: { type: string, enum: [SLA, OLA] }
         agreementCode: { type: string }
@@ -863,6 +1297,11 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/PartyLink'
+        raciAssignments:
+          type: array
+          description: "Optional — when provided, replaces the version's RACI assignments (exactly one Accountable required)."
+          items:
+            $ref: '#/components/schemas/RaciAssignment'
     RaciUpdateRequest:
       type: object
       required: [assignments]

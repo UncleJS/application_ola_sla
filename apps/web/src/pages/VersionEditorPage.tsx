@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { useApp } from '../context/AppContext'
+import { useApp, useBootstrapMaps } from '../context/AppContext'
 import type { RaciRowDraft } from '../context/AppContext'
 import { assignmentToDraft, draftRowToAssignment } from '../context/AppContext'
 import { RaciBuilder } from '../components/forms/RaciBuilder'
@@ -264,9 +264,7 @@ export function VersionEditorPage() {
     }
   }
 
-  const userMap = Object.fromEntries(
-    (masterData.users ?? []).map((u: any) => [u.userAccountId, u.fullName])
-  )
+  const { userMap } = useBootstrapMaps()
 
   if (loading) return <div className="p-8 text-center text-foreground/50">Loading…</div>
   if (!versionForm || !version) return <div className="p-8 text-center text-foreground/50">Version not found.</div>

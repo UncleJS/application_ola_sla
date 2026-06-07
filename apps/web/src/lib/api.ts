@@ -1,6 +1,8 @@
 export type ApiConfig = {
   baseUrl: string
   token: string | null
+  /** Invoked when an authenticated request returns 401 (expired/invalid token). */
+  onUnauthorized?: () => void
 }
 
 export class ApiClient {
@@ -20,6 +22,12 @@ export class ApiClient {
 
     const payload = await response.json().catch(() => ({}))
     if (!response.ok) {
+      // A 401 on an authenticated call means the token expired or was revoked —
+      // clear the session and return to login. (Login's own 401 is just bad credentials.)
+      if (response.status === 401 && this.config.token && path !== '/auth/login') {
+        this.config.onUnauthorized?.()
+        throw new Error('Your session has expired. Please sign in again.')
+      }
       throw new Error(payload.error ?? 'Request failed')
     }
     return payload as T
@@ -67,6 +75,16 @@ export class ApiClient {
       method: 'POST',
       body: JSON.stringify({ reason }),
     })
+  }
+
+  restoreMaster(path: string, id: number) {
+    return this.request<any>(`${path}/${id}/restore`, {
+      method: 'POST',
+    })
+  }
+
+  getArchivedMaster() {
+    return this.request<any>('/master/archived')
   }
 
   createAgreement(body: Record<string, unknown>) {

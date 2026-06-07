@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useApp } from '../context/AppContext'
+import { useApp, useBootstrapMaps } from '../context/AppContext'
 import { StatusBadge } from '../components/data/StatusBadge'
 import { formatLocalDateTime } from '../lib/format'
 
@@ -8,11 +8,13 @@ export function DashboardPage() {
   const { api, bootstrap, setError } = useApp()
   const navigate = useNavigate()
   const [dashboard, setDashboard] = useState<any>(null)
+  const [loading, setLoading] = useState(true)
 
   useEffect(() => {
     api.getDashboard()
       .then(setDashboard)
       .catch((e) => setError(e.message))
+      .finally(() => setLoading(false))
   }, [])
 
   const dueReviews: any[] = dashboard?.dueReviews ?? []
@@ -21,9 +23,9 @@ export function DashboardPage() {
   const recentlySuperseded: any[] = dashboard?.recentlySuperseded ?? []
   const agreements: any[] = bootstrap?.dashboards?.agreements ?? []
 
-  const userMap = Object.fromEntries(
-    (bootstrap?.masterData?.users ?? []).map((u: any) => [u.userAccountId, u.fullName])
-  )
+  const { userMap } = useBootstrapMaps()
+
+  if (loading) return <div className="p-8 text-center text-foreground/50">Loading…</div>
 
   return (
     <div className="space-y-6">

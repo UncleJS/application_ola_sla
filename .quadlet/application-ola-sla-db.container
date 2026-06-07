@@ -7,7 +7,7 @@ Image=docker.io/library/mariadb:11.4
 ContainerName=application-ola-sla-db
 Pod=application-ola-sla-pod.pod
 Volume=application-ola-sla-db.volume:/var/lib/mysql:Z
-EnvironmentFile=%h/0_opencode/application_ola_sla/.env
+EnvironmentFile=__PROJECT_ROOT__/.env
 Environment=TZ=UTC
 
 [Service]

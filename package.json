@@ -12,5 +12,8 @@
     "typecheck": "bun run --cwd apps/api typecheck && bun run --cwd apps/web typecheck",
     "lint": "bun run --cwd apps/web lint && bun run --cwd apps/api lint",
     "db:init": "bun run --cwd apps/api src/index.ts --init-db"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.2.0"
   }
 }

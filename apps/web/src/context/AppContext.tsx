@@ -64,7 +64,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const api = useMemo(() => new ApiClient({ baseUrl: API_URL, token }), [token])
+  const api = useMemo(
+    () => new ApiClient({ baseUrl: API_URL, token, onUnauthorized: () => logout() }),
+    [token],
+  )
 
   async function reloadBootstrap() {
     if (!token) return
@@ -125,4 +128,20 @@ export function useApp() {
   const ctx = useContext(AppContext)
   if (!ctx) throw new Error('useApp must be used inside AppProvider')
   return ctx
+}
+
+/** Memoized id → display-name lookup maps built from bootstrap master data. */
+export function useBootstrapMaps() {
+  const { bootstrap } = useApp()
+  return useMemo(() => {
+    const md = bootstrap?.masterData ?? {}
+    const toMap = (list: any[] | undefined, idField: string, labelField: string): Record<string, string> =>
+      Object.fromEntries((list ?? []).map((item: any) => [item[idField], item[labelField]]))
+    return {
+      userMap: toMap(md.users, 'userAccountId', 'fullName'),
+      teamMap: toMap(md.internalTeams, 'internalTeamId', 'teamName'),
+      clientMap: toMap(md.clients, 'clientId', 'clientName'),
+      supplierMap: toMap(md.suppliers, 'supplierId', 'supplierName'),
+    }
+  }, [bootstrap])
 }

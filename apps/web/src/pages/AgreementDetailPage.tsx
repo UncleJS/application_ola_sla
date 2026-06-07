@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { useApp } from '../context/AppContext'
+import { useApp, useBootstrapMaps } from '../context/AppContext'
 import { StatusBadge } from '../components/data/StatusBadge'
 import { Button } from '../components/ui/Button'
 import { ConfirmDialog } from '../components/layout/ConfirmDialog'
@@ -8,25 +8,14 @@ import { formatLocalDateTime } from '../lib/format'
 
 export function AgreementDetailPage() {
   const { id } = useParams<{ id: string }>()
-  const { api, bootstrap, setError, reloadBootstrap } = useApp()
+  const { api, setError, reloadBootstrap } = useApp()
   const navigate = useNavigate()
   const [agreement, setAgreement] = useState<any>(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [cloneConfirm, setCloneConfirm] = useState(false)
 
-  const userMap = Object.fromEntries(
-    (bootstrap?.masterData?.users ?? []).map((u: any) => [u.userAccountId, u.fullName])
-  )
-  const teamMap = Object.fromEntries(
-    (bootstrap?.masterData?.internalTeams ?? []).map((t: any) => [t.internalTeamId, t.teamName])
-  )
-  const clientMap = Object.fromEntries(
-    (bootstrap?.masterData?.clients ?? []).map((c: any) => [c.clientId, c.clientName])
-  )
-  const supplierMap = Object.fromEntries(
-    (bootstrap?.masterData?.suppliers ?? []).map((s: any) => [s.supplierId, s.supplierName])
-  )
+  const { userMap, teamMap, clientMap, supplierMap } = useBootstrapMaps()
 
   async function loadAgreement() {
     if (!id) return
@@ -65,8 +54,8 @@ export function AgreementDetailPage() {
   const versions: any[] = agreement.versions ?? []
   const currentVersion = versions.find((v) => v.isCurrent === 1) ?? versions[0]
 
-  const clientName = bootstrap?.masterData?.clients?.find((c: any) => c.clientId === agmt.clientId)?.clientName
-  const teamName = bootstrap?.masterData?.internalTeams?.find((t: any) => t.internalTeamId === agmt.owningTeamId)?.teamName
+  const clientName = agmt.clientId != null ? clientMap[agmt.clientId] : undefined
+  const teamName = agmt.owningTeamId != null ? teamMap[agmt.owningTeamId] : undefined
 
   return (
     <div className="space-y-6">

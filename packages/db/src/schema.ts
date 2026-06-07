@@ -19,35 +19,35 @@ export const agreementType = mysqlTable('agreement_type', {
   agreementTypeId: int('agreement_type_id').autoincrement().primaryKey(),
   typeCode: varchar('type_code', { length: 50 }).notNull(),
   typeName: varchar('type_name', { length: 100 }).notNull(),
-  createdAt: datetime('created_at').default(utcNow).notNull(),
+  createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
 })
 
 export const agreementStatus = mysqlTable('agreement_status', {
   agreementStatusId: int('agreement_status_id').autoincrement().primaryKey(),
   statusCode: varchar('status_code', { length: 50 }).notNull(),
   statusName: varchar('status_name', { length: 100 }).notNull(),
-  createdAt: datetime('created_at').default(utcNow).notNull(),
+  createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
 })
 
 export const approvalStatus = mysqlTable('approval_status', {
   approvalStatusId: int('approval_status_id').autoincrement().primaryKey(),
   statusCode: varchar('status_code', { length: 50 }).notNull(),
   statusName: varchar('status_name', { length: 100 }).notNull(),
-  createdAt: datetime('created_at').default(utcNow).notNull(),
+  createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
 })
 
 export const raciRole = mysqlTable('raci_role', {
   raciRoleId: int('raci_role_id').autoincrement().primaryKey(),
   roleCode: varchar('role_code', { length: 20 }).notNull(),
   roleName: varchar('role_name', { length: 50 }).notNull(),
-  createdAt: datetime('created_at').default(utcNow).notNull(),
+  createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
 })
 
 export const documentFormat = mysqlTable('document_format', {
   documentFormatId: int('document_format_id').autoincrement().primaryKey(),
   formatCode: varchar('format_code', { length: 50 }).notNull(),
   formatName: varchar('format_name', { length: 100 }).notNull(),
-  createdAt: datetime('created_at').default(utcNow).notNull(),
+  createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
 })
 
 // ── Team role lookup (Snr Manager, Manager, Team Lead, Primary Engineer, Secondary Engineer) ──
@@ -56,7 +56,7 @@ export const teamRole = mysqlTable('team_role', {
   roleCode: varchar('role_code', { length: 50 }).notNull(),
   roleName: varchar('role_name', { length: 100 }).notNull(),
   sortOrder: int('sort_order').default(0).notNull(),
-  createdAt: datetime('created_at').default(utcNow).notNull(),
+  createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
 })
 
 export const client = mysqlTable('client', {
@@ -64,10 +64,10 @@ export const client = mysqlTable('client', {
   clientName: varchar('client_name', { length: 255 }).notNull(),
   clientType: varchar('client_type', { length: 100 }),
   clientCode: varchar('client_code', { length: 100 }).notNull(),
-  archivedAt: datetime('archived_at'),
+  archivedAt: datetime('archived_at_UTC'),
   archivedReason: varchar('archived_reason', { length: 255 }),
-  createdAt: datetime('created_at').default(utcNow).notNull(),
-  updatedAt: datetime('updated_at').default(utcNow).notNull(),
+  createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
+  updatedAt: datetime('updated_at_UTC').default(utcNow).notNull(),
 })
 
 // ── Business Unit — owned by a client ──────────────────────────────────────────
@@ -77,10 +77,10 @@ export const businessUnit = mysqlTable('business_unit', {
   buName: varchar('bu_name', { length: 200 }).notNull(),
   buCode: varchar('bu_code', { length: 50 }).notNull(),
   description: text('description'),
-  archivedAt: datetime('archived_at'),
+  archivedAt: datetime('archived_at_UTC'),
   archivedReason: varchar('archived_reason', { length: 255 }),
-  createdAt: datetime('created_at').default(utcNow).notNull(),
-  updatedAt: datetime('updated_at').default(utcNow).notNull(),
+  createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
+  updatedAt: datetime('updated_at_UTC').default(utcNow).notNull(),
 })
 
 export const clientArea = mysqlTable('client_area', {
@@ -88,10 +88,10 @@ export const clientArea = mysqlTable('client_area', {
   clientId: int('client_id').notNull(),
   areaName: varchar('area_name', { length: 255 }).notNull(),
   areaType: varchar('area_type', { length: 100 }),
-  archivedAt: datetime('archived_at'),
+  archivedAt: datetime('archived_at_UTC'),
   archivedReason: varchar('archived_reason', { length: 255 }),
-  createdAt: datetime('created_at').default(utcNow).notNull(),
-  updatedAt: datetime('updated_at').default(utcNow).notNull(),
+  createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
+  updatedAt: datetime('updated_at_UTC').default(utcNow).notNull(),
 })
 
 // ── Internal Team — owned by a Business Unit ───────────────────────────────────
@@ -100,10 +100,10 @@ export const internalTeam = mysqlTable('internal_team', {
   buId: int('bu_id'),  // nullable for migration; enforce via API for new records
   teamName: varchar('team_name', { length: 255 }).notNull(),
   description: text('description'),
-  archivedAt: datetime('archived_at'),
+  archivedAt: datetime('archived_at_UTC'),
   archivedReason: varchar('archived_reason', { length: 255 }),
-  createdAt: datetime('created_at').default(utcNow).notNull(),
-  updatedAt: datetime('updated_at').default(utcNow).notNull(),
+  createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
+  updatedAt: datetime('updated_at_UTC').default(utcNow).notNull(),
 })
 
 export const supplier = mysqlTable('supplier', {
@@ -111,20 +111,20 @@ export const supplier = mysqlTable('supplier', {
   supplierCode: varchar('supplier_code', { length: 100 }).notNull(),
   supplierName: varchar('supplier_name', { length: 255 }).notNull(),
   supplierType: varchar('supplier_type', { length: 100 }),
-  archivedAt: datetime('archived_at'),
+  archivedAt: datetime('archived_at_UTC'),
   archivedReason: varchar('archived_reason', { length: 255 }),
-  createdAt: datetime('created_at').default(utcNow).notNull(),
-  updatedAt: datetime('updated_at').default(utcNow).notNull(),
+  createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
+  updatedAt: datetime('updated_at_UTC').default(utcNow).notNull(),
 })
 
 export const serviceCategory = mysqlTable('service_category', {
   serviceCategoryId: int('service_category_id').autoincrement().primaryKey(),
   categoryCode: varchar('category_code', { length: 100 }).notNull(),
   categoryName: varchar('category_name', { length: 255 }).notNull(),
-  archivedAt: datetime('archived_at'),
+  archivedAt: datetime('archived_at_UTC'),
   archivedReason: varchar('archived_reason', { length: 255 }),
-  createdAt: datetime('created_at').default(utcNow).notNull(),
-  updatedAt: datetime('updated_at').default(utcNow).notNull(),
+  createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
+  updatedAt: datetime('updated_at_UTC').default(utcNow).notNull(),
 })
 
 export const service = mysqlTable('service', {
@@ -133,10 +133,10 @@ export const service = mysqlTable('service', {
   serviceName: varchar('service_name', { length: 255 }).notNull(),
   serviceDescription: text('service_description'),
   serviceOwnerTeamId: int('service_owner_team_id'),
-  archivedAt: datetime('archived_at'),
+  archivedAt: datetime('archived_at_UTC'),
   archivedReason: varchar('archived_reason', { length: 255 }),
-  createdAt: datetime('created_at').default(utcNow).notNull(),
-  updatedAt: datetime('updated_at').default(utcNow).notNull(),
+  createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
+  updatedAt: datetime('updated_at_UTC').default(utcNow).notNull(),
 })
 
 // ── User Account — login identity, owns a team role ────────────────────────────
@@ -148,10 +148,10 @@ export const userAccount = mysqlTable('user_account', {
   internalTeamId: int('internal_team_id'),
   teamRoleId: int('team_role_id'),   // role within the team
   isAdmin: tinyint('is_admin').default(0).notNull(),
-  archivedAt: datetime('archived_at'),
+  archivedAt: datetime('archived_at_UTC'),
   archivedReason: varchar('archived_reason', { length: 255 }),
-  createdAt: datetime('created_at').default(utcNow).notNull(),
-  updatedAt: datetime('updated_at').default(utcNow).notNull(),
+  createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
+  updatedAt: datetime('updated_at_UTC').default(utcNow).notNull(),
 })
 
 export const agreement = mysqlTable('agreement', {
@@ -163,10 +163,10 @@ export const agreement = mysqlTable('agreement', {
   owningTeamId: int('owning_team_id'),
   currentVersionId: int('current_version_id'),
   createdByUserId: int('created_by_user_id').notNull(),
-  archivedAt: datetime('archived_at'),
+  archivedAt: datetime('archived_at_UTC'),
   archivedReason: varchar('archived_reason', { length: 255 }),
-  createdAt: datetime('created_at').default(utcNow).notNull(),
-  updatedAt: datetime('updated_at').default(utcNow).notNull(),
+  createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
+  updatedAt: datetime('updated_at_UTC').default(utcNow).notNull(),
 })
 
 // ── Agreement Version — ownership is now team-based ────────────────────────────
@@ -182,14 +182,14 @@ export const agreementVersion = mysqlTable('agreement_version', {
   effectiveFrom: date('effective_from'),
   effectiveTo: date('effective_to'),
   reviewDueDate: date('review_due_date'),
-  approvalDate: datetime('approval_date'),
+  approvalDate: datetime('approval_date_UTC'),
   approvedByTeamId: int('approved_by_team_id'),   // was approved_by_user_id
   supersedesVersionId: int('supersedes_version_id'),
   ownerTeamId: int('owner_team_id'),               // was owner_user_id
   isCurrent: tinyint('is_current').default(0).notNull(),
   createdByUserId: int('created_by_user_id').notNull(),
-  updatedAt: datetime('updated_at').default(utcNow).notNull(),
-  createdAt: datetime('created_at').default(utcNow).notNull(),
+  updatedAt: datetime('updated_at_UTC').default(utcNow).notNull(),
+  createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
 })
 
 export const agreementService = mysqlTable('agreement_service', {
@@ -206,7 +206,7 @@ export const agreementParty = mysqlTable('agreement_party', {
   internalTeamId: int('internal_team_id'),
   supplierId: int('supplier_id'),
   notes: text('notes'),
-  createdAt: datetime('created_at').default(utcNow).notNull(),
+  createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
 })
 
 // ── Agreement RACI — teams only, no user assignments ──────────────────────────
@@ -218,7 +218,7 @@ export const agreementRaci = mysqlTable('agreement_raci', {
   clientId: int('client_id'),
   supplierId: int('supplier_id'),
   notes: text('notes'),
-  createdAt: datetime('created_at').default(utcNow).notNull(),
+  createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
 })
 
 export const agreementApproval = mysqlTable('agreement_approval', {
@@ -227,8 +227,8 @@ export const agreementApproval = mysqlTable('agreement_approval', {
   approverUserId: int('approver_user_id').notNull(),   // kept: audit who clicked approve
   approvalStatusId: int('approval_status_id').notNull(),
   approvalComment: text('approval_comment'),
-  actionedAt: datetime('actioned_at'),
-  createdAt: datetime('created_at').default(utcNow).notNull(),
+  actionedAt: datetime('actioned_at_UTC'),
+  createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
 })
 
 // ── Review Schedule — ownership is now team-based ─────────────────────────────
@@ -239,7 +239,7 @@ export const agreementReviewSchedule = mysqlTable('agreement_review_schedule', {
   nextReviewDate: date('next_review_date').notNull(),
   reviewOwnerTeamId: int('review_owner_team_id'),    // was review_owner_user_id
   isActive: tinyint('is_active').default(1).notNull(),
-  createdAt: datetime('created_at').default(utcNow).notNull(),
+  createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
 })
 
 export const agreementAttachment = mysqlTable('agreement_attachment', {
@@ -249,7 +249,7 @@ export const agreementAttachment = mysqlTable('agreement_attachment', {
   filePath: varchar('file_path', { length: 1000 }).notNull(),
   mimeType: varchar('mime_type', { length: 255 }),
   uploadedByUserId: int('uploaded_by_user_id').notNull(),
-  uploadedAt: datetime('uploaded_at').default(utcNow).notNull(),
+  uploadedAt: datetime('uploaded_at_UTC').default(utcNow).notNull(),
 })
 
 export const auditLog = mysqlTable('audit_log', {
@@ -260,7 +260,7 @@ export const auditLog = mysqlTable('audit_log', {
   oldData: json('old_data'),
   newData: json('new_data'),
   changedByUserId: int('changed_by_user_id'),
-  changedAt: datetime('changed_at').default(utcNow).notNull(),
+  changedAt: datetime('changed_at_UTC').default(utcNow).notNull(),
 })
 
 // ── Measure lookup tables ─────────────────────────────────────────────────────
@@ -269,10 +269,10 @@ export const measureCategory = mysqlTable('measure_category', {
   measureCategoryId: int('measure_category_id').autoincrement().primaryKey(),
   categoryCode: varchar('category_code', { length: 100 }).notNull(),
   categoryName: varchar('category_name', { length: 255 }).notNull(),
-  archivedAt: datetime('archived_at'),
+  archivedAt: datetime('archived_at_UTC'),
   archivedReason: varchar('archived_reason', { length: 255 }),
-  createdAt: datetime('created_at').default(utcNow).notNull(),
-  updatedAt: datetime('updated_at').default(utcNow).notNull(),
+  createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
+  updatedAt: datetime('updated_at_UTC').default(utcNow).notNull(),
 })
 
 export const measurementUnit = mysqlTable('measurement_unit', {
@@ -280,20 +280,20 @@ export const measurementUnit = mysqlTable('measurement_unit', {
   unitCode: varchar('unit_code', { length: 50 }).notNull(),
   unitName: varchar('unit_name', { length: 100 }).notNull(),
   unitSymbol: varchar('unit_symbol', { length: 20 }),
-  archivedAt: datetime('archived_at'),
+  archivedAt: datetime('archived_at_UTC'),
   archivedReason: varchar('archived_reason', { length: 255 }),
-  createdAt: datetime('created_at').default(utcNow).notNull(),
-  updatedAt: datetime('updated_at').default(utcNow).notNull(),
+  createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
+  updatedAt: datetime('updated_at_UTC').default(utcNow).notNull(),
 })
 
 export const measurementFrequency = mysqlTable('measurement_frequency', {
   measurementFrequencyId: int('measurement_frequency_id').autoincrement().primaryKey(),
   frequencyCode: varchar('frequency_code', { length: 50 }).notNull(),
   frequencyName: varchar('frequency_name', { length: 100 }).notNull(),
-  archivedAt: datetime('archived_at'),
+  archivedAt: datetime('archived_at_UTC'),
   archivedReason: varchar('archived_reason', { length: 255 }),
-  createdAt: datetime('created_at').default(utcNow).notNull(),
-  updatedAt: datetime('updated_at').default(utcNow).notNull(),
+  createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
+  updatedAt: datetime('updated_at_UTC').default(utcNow).notNull(),
 })
 
 // ── Measures per agreement version ───────────────────────────────────────────
@@ -312,8 +312,8 @@ export const agreementMeasure = mysqlTable('agreement_measure', {
   measurementFrequencyId: int('measurement_frequency_id'),
   reportingPeriod: varchar('reporting_period', { length: 100 }),
   sortOrder: int('sort_order').default(0).notNull(),
-  createdAt: datetime('created_at').default(utcNow).notNull(),
-  updatedAt: datetime('updated_at').default(utcNow).notNull(),
+  createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
+  updatedAt: datetime('updated_at_UTC').default(utcNow).notNull(),
 })
 
 // ── Measure RACI — teams only, no user assignments ────────────────────────────
@@ -325,7 +325,7 @@ export const agreementMeasureRaci = mysqlTable('agreement_measure_raci', {
   clientId: int('client_id'),
   supplierId: int('supplier_id'),
   notes: text('notes'),
-  createdAt: datetime('created_at').default(utcNow).notNull(),
+  createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
 })
 
 export const agreementMeasureHistory = mysqlTable('agreement_measure_history', {
@@ -334,5 +334,5 @@ export const agreementMeasureHistory = mysqlTable('agreement_measure_history', {
   changeType: varchar('change_type', { length: 20 }).notNull(),
   snapshot: json('snapshot').notNull(),
   changedByUserId: int('changed_by_user_id'),
-  changedAt: datetime('changed_at').default(utcNow).notNull(),
+  changedAt: datetime('changed_at_UTC').default(utcNow).notNull(),
 })

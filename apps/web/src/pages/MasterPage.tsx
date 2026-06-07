@@ -7,7 +7,7 @@ import { Select } from '../components/ui/Select'
 import { Textarea } from '../components/ui/Textarea'
 import { SlideOver } from '../components/layout/SlideOver'
 import { ConfirmDialog } from '../components/layout/ConfirmDialog'
-import { Pencil, Archive } from 'lucide-react'
+import { Pencil, Archive, RotateCcw } from 'lucide-react'
 
 // ─── Type definitions ────────────────────────────────────────────────────────
 
@@ -391,6 +391,12 @@ export function MasterPage() {
   const [archiveReason, setArchiveReason] = useState('')
   const [archiveBusy, setArchiveBusy] = useState(false)
 
+  // Archived records (restore) state
+  const [showArchived, setShowArchived] = useState(false)
+  const [archivedData, setArchivedData] = useState<any>(null)
+  const [archivedBusy, setArchivedBusy] = useState(false)
+  const [restoreBusyId, setRestoreBusyId] = useState<number | null>(null)
+
   // Inline select-or-create mini-form state (shared between create/edit)
   const [inlineCreateField, setInlineCreateField] = useState<string | null>(null)
   const [inlineCreateForm, setInlineCreateForm] = useState<Record<string, string>>({})
@@ -536,6 +542,39 @@ export function MasterPage() {
       setError((err as Error).message)
     } finally {
       setArchiveBusy(false)
+    }
+  }
+
+  // ── Archived list + restore handlers ─────────────────────────────────────
+
+  async function loadArchived() {
+    setArchivedBusy(true)
+    try {
+      setArchivedData(await api.getArchivedMaster())
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setArchivedBusy(false)
+    }
+  }
+
+  function toggleArchived() {
+    const next = !showArchived
+    setShowArchived(next)
+    if (next) void loadArchived()
+  }
+
+  async function handleRestore(row: any) {
+    if (!config) return
+    const id = row[config.idField]
+    setRestoreBusyId(id)
+    try {
+      await api.restoreMaster(config.apiPath, id)
+      await Promise.all([reloadBootstrap(), loadArchived()])
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setRestoreBusyId(null)
     }
   }
 
@@ -689,7 +728,15 @@ export function MasterPage() {
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <h1 className="text-2xl font-bold text-foreground">{config.title}</h1>
-        <Button onClick={openCreate}>+ New {singularTitle}</Button>
+        <div className="flex items-center gap-2">
+          <Button
+            className="bg-background-elevated text-foreground"
+            onClick={toggleArchived}
+          >
+            {showArchived ? 'Hide archived' : 'Show archived'}
+          </Button>
+          <Button onClick={openCreate}>+ New {singularTitle}</Button>
+        </div>
       </div>
 
       {/* Table */}
@@ -752,6 +799,72 @@ export function MasterPage() {
       </div>
 
       <p className="text-xs text-foreground/40">{rows.length} record{rows.length !== 1 ? 's' : ''}</p>
+
+      {/* ── Archived records ─────────────────────────────────────────────── */}
+      {showArchived && (
+        <div className="rounded-xl border border-border bg-background-panel overflow-hidden">
+          <div className="border-b border-border bg-background px-4 py-3">
+            <h2 className="text-sm font-semibold text-foreground">Archived {config.title.toLowerCase()}</h2>
+          </div>
+          {archivedBusy ? (
+            <div className="p-8 text-center">
+              <p className="text-sm text-foreground/50">Loading archived records…</p>
+            </div>
+          ) : (() => {
+            const archivedRows: any[] = archivedData?.[config.bootstrapKey] ?? []
+            if (archivedRows.length === 0) {
+              return (
+                <div className="p-8 text-center">
+                  <p className="text-sm text-foreground/50">No archived {config.title.toLowerCase()}.</p>
+                </div>
+              )
+            }
+            return (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="border-b border-border bg-background">
+                    <tr className="text-left">
+                      <th className="px-4 py-3 font-semibold text-foreground w-14">#</th>
+                      {config.columns.map((col) => (
+                        <th key={col.key} className="px-4 py-3 font-semibold text-foreground">{col.label}</th>
+                      ))}
+                      <th className="px-4 py-3 font-semibold text-foreground">Archive Reason</th>
+                      <th className="px-4 py-3 font-semibold text-foreground w-24 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {archivedRows.map((row: any, i: number) => (
+                      <tr
+                        key={row[config.idField] ?? i}
+                        className="border-b border-border/30 hover:bg-background-elevated transition"
+                      >
+                        <td className="px-4 py-3 text-foreground/40 text-xs font-mono">{row[config.idField]}</td>
+                        {config.columns.map((col) => (
+                          <td key={col.key} className="px-4 py-3 text-foreground">
+                            {resolveColumn(col, row)}
+                          </td>
+                        ))}
+                        <td className="px-4 py-3 text-foreground">{row.archivedReason ?? '—'}</td>
+                        <td className="px-4 py-3 text-right">
+                          <button
+                            title="Restore"
+                            disabled={restoreBusyId === row[config.idField]}
+                            onClick={() => handleRestore(row)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-white/5 border border-white/10 text-foreground hover:bg-green-950/60 hover:border-green-700/50 transition-colors disabled:opacity-50"
+                          >
+                            <RotateCcw size={13} />
+                            {restoreBusyId === row[config.idField] ? 'Restoring…' : 'Restore'}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )
+          })()}
+        </div>
+      )}
 
       {/* ── Create SlideOver ─────────────────────────────────────────────── */}
       <SlideOver open={showCreate} onClose={() => setShowCreate(false)} title={`New ${singularTitle}`}>

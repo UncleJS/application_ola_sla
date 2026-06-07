@@ -18,7 +18,10 @@ if [[ -f "${STALE_ENV}" ]]; then
 fi
 
 mkdir -p "${SYSTEMD_DIR}"
-cp "${PROJECT_ROOT}/.quadlet"/* "${SYSTEMD_DIR}/"
+# Template the repo location into the quadlets so the project works from any path.
+for unit in "${PROJECT_ROOT}/.quadlet"/*; do
+  sed "s|__PROJECT_ROOT__|${PROJECT_ROOT}|g" "${unit}" > "${SYSTEMD_DIR}/$(basename "${unit}")"
+done
 
 systemctl --user stop \
   ${PROJECT_NAME}-web-dev.service \
