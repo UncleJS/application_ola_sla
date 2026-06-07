@@ -77,7 +77,7 @@ No flags. Run once per environment setup.
 | **Guard 1** | Fails if `.env` is missing at repo root — prints copy instructions |
 | **Guard 2** | Fails if a stale host-level env file exists at `~/.config/containers/systemd/application-ola-sla.env` — prints removal command |
 | **Guard 3** | Fails if Quadlet files are already present in `~/.config/containers/systemd/` — prints reinstall instructions |
-| **Copy quadlets** | Copies all `.quadlet/application-ola-sla-*` files to `~/.config/containers/systemd/` |
+| **Copy quadlets** | Templates all `.quadlet/application-ola-sla-*` files into `~/.config/containers/systemd/`, substituting the `__PROJECT_ROOT__` placeholder with the repo's absolute path (so `EnvironmentFile=` always points at the repo-local `.env`, wherever the repo lives) |
 | **Build image** | `podman build` — builds `localhost/application-ola-sla-dev:latest` from `Containerfile.dev` |
 | **Daemon reload** | `systemctl --user daemon-reload` — registers the new unit files |
 | **Start: pod** | `application-ola-sla-pod-pod.service` |
@@ -398,12 +398,13 @@ Not in this directory — lives at the **repo root** as `./dev.sh`.
 
 This is the mandatory rebuild script. Run it after **any source code change**. It:
 
-1. Stops all services
-2. Removes containers and volumes
-3. Rebuilds `localhost/application-ola-sla-dev:latest` from `Containerfile.dev`
-4. `daemon-reload`, starts everything from scratch
-5. Syncs the workspace and runs `bun install` inside the toolbox
-6. Starts api-dev and web-dev
+1. Re-templates the Quadlet files into `~/.config/containers/systemd/` (substituting `__PROJECT_ROOT__` with the repo's absolute path)
+2. Stops all services
+3. Removes containers and the workspace volume (the DB volume is preserved)
+4. Rebuilds `localhost/application-ola-sla-dev:latest` from `Containerfile.dev`
+5. `daemon-reload`, starts everything from scratch
+6. Syncs the workspace and runs `bun install` inside the toolbox
+7. Starts api-dev and web-dev
 
 > Do **not** use `scripts/start.sh` as a substitute after source changes — it does not rebuild the image.
 

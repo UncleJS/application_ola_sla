@@ -135,7 +135,7 @@ All configuration lives in `.env` at the repo root (copy from `.env.example`). T
 
 | Variable | Default | Description |
 |---|---|---|
-| `WEB_PORT` | `10200` | Vite web dev server |
+| `WEB_PORT` | `10200` | Vite web dev server. Also used by the API to pin CORS to the web app's origin. |
 | `API_PORT` | `10201` | Elysia API server |
 | `PMA_PORT` | `10205` | phpMyAdmin |
 
@@ -160,8 +160,10 @@ All configuration lives in `.env` at the repo root (copy from `.env.example`). T
 
 | Variable | Default | Description |
 |---|---|---|
-| `JWT_SECRET` | *(set a strong random value)* | Secret key for signing JWT tokens |
-| `JWT_EXPIRES_IN` | `8h` | Token lifetime |
+| `JWT_SECRET` | — **(required)** | Secret key for signing JWT tokens. The API **refuses to start** if unset — there is no fallback. |
+| `JWT_EXPIRES_IN` | `8h` | Token lifetime, enforced via the JWT `exp` claim. Accepts `8h`, `30m`, `7d`, or plain seconds. Expired tokens are rejected with `401`. |
+
+> **Authorization model:** every endpoint except `/health`, `/auth/login`, `/openapi.json`, and `/docs` requires a valid bearer token. All `/master/*` **mutations** (create, update, archive, restore) additionally require an **admin** account and return `403` otherwise; reads are available to any authenticated user.
 
 ### Admin Seed User
 
@@ -171,7 +173,7 @@ These values are used to create the initial admin account when the database is f
 |---|---|
 | `ADMIN_FULL_NAME` | Display name of the initial admin |
 | `ADMIN_EMAIL` | Login email of the initial admin |
-| `ADMIN_PASSWORD` | Initial admin password |
+| `ADMIN_PASSWORD` | Initial admin password. **Required on first start** — seeding fails without it (no fallback). |
 
 ### phpMyAdmin
 
@@ -222,13 +224,20 @@ The API is defined spec-first in `apps/api/openapi.yaml` and always served at `/
 
 | Tag | Covers |
 |---|---|
-| **Auth** | User login and JWT token issuance |
-| **Bootstrap** | Health check, database initialisation |
-| **Master Data** | Lookup tables, categories, RACI roles |
+| **Auth** | User login and JWT token issuance (tokens expire per `JWT_EXPIRES_IN`) |
+| **Bootstrap** | Health check, lookup + master data payload |
+| **Master Data** | Clients, business units, teams, suppliers, services, users, measure lookups — create / update / **archive** / **restore** (mutations are admin-only) |
 | **Agreements** | SLA/OLA document CRUD, versioning, approval workflows |
-| **Measures** | KPI definitions and metric tracking |
+| **Measures** | KPI definitions and metric tracking (measure names are unique per version) |
 | **Dashboard** | Aggregated summary views |
-| **Audit** | Immutable change history across all entities |
+| **Audit** | Immutable change history across all entities (paginated via `limit`/`offset`) |
+
+### Data Conventions
+
+- **Archive-only lifecycle** — nothing is hard-deleted. "Delete" sets `archived_at_UTC`; `POST /master/<entity>/{id}/restore` sets it back to `NULL`. Restore returns `409` when an active record already holds the same unique code/name. `GET /master/archived` lists archived records per entity.
+- **UTC datetime columns** — every datetime column name ends in `_UTC` (`created_at_UTC`, `updated_at_UTC`, `archived_at_UTC`, `approval_date_UTC`, …). The API transports timestamps as ISO-8601 UTC (`...Z`); the UI renders them in the viewer's local time.
+- **Uniqueness among active records** — unique constraints apply only to non-archived rows (via `*_active` generated columns), so an archived record never blocks creating a replacement.
+- **Schema migration** — `packages/db/src/migration.ts` is an idempotent statement list run once at API startup (or via `bun run db:init`). Legacy-evolution steps are guarded by column-existence probes, so re-runs are true no-ops.
 
 [↑ Back to TOC](#table-of-contents)
 
