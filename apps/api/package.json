@@ -8,7 +8,7 @@
     "start": "bun src/index.ts",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
-    "test": "bun test src"
+    "test": "TZ=America/New_York LANG=en_US.UTF-8 bun test src"
   },
   "dependencies": {
     "@application-ola-sla/db": "workspace:*",
