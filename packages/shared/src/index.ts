@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 UncleJS
+
 export const AGREEMENT_TYPES = ['SLA', 'OLA'] as const
 export const AGREEMENT_STATUSES = [
   'DRAFT',
@@ -38,6 +41,7 @@ export interface AuthUser {
   fullName: string
   emailAddress: string
   isAdmin: boolean
+  internalTeamId: number | null
 }
 
 export interface MasterRecord {
@@ -184,6 +188,9 @@ export interface AgreementMeasure {
   reportingPeriod: string | null
   sortOrder: number
   raciAssignments: MeasureRaciAssignment[]
+  /** ISO 8601 UTC; null while the measure is active. */
+  archivedAt?: string | null
+  archivedReason?: string | null
   createdAt: string
   updatedAt: string
 }
@@ -205,8 +212,16 @@ export interface MeasureCreateInput {
 export interface MeasureHistoryEntry {
   agreementMeasureHistoryId: number
   agreementMeasureId: number
-  changeType: 'CREATE' | 'UPDATE' | 'DELETE'
-  snapshot: AgreementMeasure
+  /** DELETE appears only in history written before measures became archive-only. */
+  changeType: 'CREATE' | 'UPDATE' | 'ARCHIVE' | 'RESTORE' | 'DELETE'
+  snapshot: AgreementMeasure | { before: AgreementMeasure; after: AgreementMeasure }
   changedByUserId: number | null
   changedAt: string
+}
+
+/** Error body returned by the API for every non-2xx response. */
+export interface ApiErrorBody {
+  message: string
+  /** Same text as `message`, kept for older clients. */
+  error: string
 }

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 UncleJS
 openapi: 3.1.0
 info:
   title: Agreement Management Repository API
@@ -10,13 +12,99 @@ info:
     **RACI rule:** Users are login-only. ALL RACI roles (R, A, C, I) must target a team,
     client, or supplier. User assignments are not accepted.
 
-    **Authorization:** all `/master/*` mutations (create, update, archive, restore)
-    require an admin token and return `403` otherwise. Reads require any
-    authenticated user.
+    **Authentication:** every route except `/health`, `/auth/login`, `/openapi.json`
+    and `/docs` needs a bearer token. The token only identifies the user: name,
+    admin flag and team are loaded from the database on every request, so an
+    archived (or deleted) user gets `401` straight away and a demoted admin loses
+    admin rights on the next request. Login is throttled in two ways, both
+    answering `429` with `Retry-After`: at most 30 failed attempts per client IP
+    per 15 minutes (any e-mail address), and per account (e-mail address, across
+    all IPs) 5 free failed attempts followed by an exponential backoff of 1 s,
+    2 s, 4 s ... capped at 15 minutes. A successful login resets the account's
+    backoff; an account with no failures for an hour starts over.
+
+    **Authorization:**
+    - `/master/*` mutations (create, update, archive, restore) and `GET /master/archived`
+      require an admin (`403` otherwise). Other reads need any authenticated user.
+    - Agreement mutations (create, clone, version edits, RACI, status changes,
+      measures) are allowed for admins and for members of the agreement's owning
+      team (`user.internalTeamId == agreement.owningTeamId`). When an agreement has
+      no owning team, only its creator (or an admin) may change it. Non-admins
+      must create agreements with `owningTeamId` set to their own team: another
+      team, `null` or an omitted team is `403` (as is creating without belonging
+      to a team). The owning team cannot be changed after creation.
+      Everyone else gets `403`. Archived agreements are read-only (`409`).
+    - Approval decisions can only be recorded by an assigned approver (`403`).
+    - The last active admin cannot be archived or demoted (`409`).
+
+    **Errors:** every non-2xx response has the body `{ "message": "...", "error": "..." }`
+    (`error` repeats `message` for older clients). Database constraint errors are
+    mapped to generic messages: duplicate key → `409`, unknown referenced id → `422`.
+    Request validation failures (lengths, formats, ranges, password policy) are `422`.
+
+    **Dates and times:** date-only fields (`effectiveFrom`, `reviewDueDate`, ...)
+    are `yyyy-MM-dd` strings, validated strictly (real calendar dates). Datetimes
+    are ISO 8601 in UTC with `Z` (e.g. `2026-11-08T14:05:09Z`). The database stores
+    UTC in `*_UTC` columns; every connection runs with `time_zone = '+00:00'`.
+
+    **Version lifecycle:**
+    - Editable statuses: DRAFT, UNDER_REVIEW, REJECTED. APPROVED, ACTIVE, RETIRED and
+      SUPERSEDED versions are immutable (`409` on edit).
+    - Submitting for review (`UNDER_REVIEW`) needs a de-duplicated list of approvers:
+      each must be an existing, non-archived user and not the submitter (`422`).
+      Every non-archived measure must have exactly one Accountable RACI (`422`).
+      `effectiveFrom` must be set (`422`) and may not be earlier than the
+      `effectiveFrom` of the agreement's ACTIVE version (`422`): such a version
+      would be SUPERSEDED the moment it was approved. An equal date is allowed.
+    - **Edits during review void the approvals:** any content change while a
+      version is UNDER_REVIEW (version fields, services, parties, RACI, measures)
+      voids decisions already given in that review round. The voided rows are kept
+      (`voided_at_UTC`) and every assigned approver who is still an active user
+      gets a fresh PENDING approval; archived approvers are dropped. If no active
+      approver remains, the version returns to DRAFT (audited as a STATUS_CHANGE)
+      and must be re-submitted with new approvers.
+    - Leaving UNDER_REVIEW (back to DRAFT, rejected, or retired) voids the PENDING
+      approvals. Re-submitting starts a new round. Only non-voided approvals are
+      returned in agreement detail.
+    - Approvals lock the version: it must be UNDER_REVIEW and the caller's own
+      approval must still be PENDING (`409` otherwise). REJECTED or
+      RETURNED_FOR_REWORK moves the version to REJECTED; when every approver has
+      approved, it becomes APPROVED. Before that last approval is accepted, the
+      Accountable RACI and `effectiveFrom` checks of the submission are run again
+      (measures and dates can change during review); if either fails the call
+      returns `409`, nothing is recorded and the approval stays PENDING.
+    - Activation: APPROVED versions whose `effectiveFrom` (UTC date) has arrived are
+      activated by a deterministic reconcile that runs at startup, hourly, and after
+      an approval completes or a version is retired (never on reads). The latest
+      `effectiveFrom` wins (ties: highest version number); every other ACTIVE or
+      due APPROVED version becomes SUPERSEDED.
+    - Retire: any version that is not already RETIRED or SUPERSEDED can be retired,
+      including APPROVED and ACTIVE ones. If it was the agreement's current version,
+      `currentVersionId` moves to the ACTIVE version, otherwise to the newest
+      remaining non-retired, non-superseded version, otherwise `null`. The comment is
+      stored in the audit log.
+    - Clone: `sourceVersionId` must belong to the agreement (`422`); the new version
+      number is `MAX(version_number) + 1`. Only non-archived measures are copied.
+
+    **Updates (PUT):** optional fields that are omitted keep their stored value;
+    an explicit `null` clears them. Required fields are always written.
+
+    **Passwords:** new and changed passwords need at least 12 characters with at
+    least one letter and one digit (`422`).
+
+    **Documentation:** this spec is served as JSON at `/openapi.json` and rendered
+    at `/docs`.
 
     **Archive lifecycle:** records are never hard-deleted. Archive sets
-    `archived_at_UTC`; restore sets it back to NULL. Restore returns `409` when an
-    active record already holds the same unique code/name.
+    `archived_at_UTC`; restore sets it back to NULL. Archiving an already archived
+    record returns `409`; restoring a record that is not archived returns `409`, and
+    so does a restore when an active record already holds the same unique code/name.
+    This applies to master data and to measures. Updating (PUT) an archived
+    master record returns `409` (`Record is archived; restore it first.`).
+
+    **Ids:** every id and other integer field (`sortOrder`, `limit`, `offset`) must
+    be a whole number; fractions such as `1.5` are rejected with `422`. Numeric
+    strings (`"2"`) are still accepted.
 servers:
   - url: http://127.0.0.1:10201
 security:
@@ -52,20 +140,47 @@ paths:
       responses:
         '200':
           description: Authenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '401':
+          $ref: '#/components/responses/InvalidCredentials'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /auth/me:
     get:
       tags: [Auth]
-      summary: Return the authenticated user profile
+      summary: Return the authenticated user profile (loaded from the database)
       responses:
         '200':
           description: Current user
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user]
+                properties:
+                  user: { $ref: '#/components/schemas/AuthUser' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
   /bootstrap:
     get:
       tags: [Bootstrap]
       summary: Return lookup and master data (includes businessUnits and teamRoles)
+      description: |
+        `currentUser` is the authenticated user (same shape as the login `user`).
+        Admins get every field of `masterData.users`. For non-admins each user
+        other than themselves only has `userAccountId`, `fullName`,
+        `internalTeamId` and `teamRoleId` (no e-mail address or admin flag), and
+        audit rows about user accounts have their data redacted.
       responses:
         '200':
           description: Bootstrap data
+        '401':
+          $ref: '#/components/responses/Unauthorized'
 
   # ── Business Units ──────────────────────────────────────────────────────────
   /master/business-units:
@@ -75,6 +190,8 @@ paths:
       responses:
         '200':
           description: Business unit list
+        '401':
+          $ref: '#/components/responses/Unauthorized'
     post:
       tags: [Master Data]
       summary: Create a business unit under a client
@@ -87,6 +204,14 @@ paths:
       responses:
         '201':
           description: Created
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/business-units/{buId}:
     put:
       tags: [Master Data]
@@ -102,6 +227,16 @@ paths:
       responses:
         '200':
           description: Updated
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/business-units/{buId}/archive:
     post:
       tags: [Master Data]
@@ -109,7 +244,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/BuId'
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema:
@@ -117,6 +252,16 @@ paths:
       responses:
         '200':
           description: Archived
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/business-units/{buId}/restore:
     post:
       tags: [Master Data]
@@ -128,15 +273,28 @@ paths:
           description: Restored
         '409':
           description: Not archived, or an active record with the same unique value exists
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
 
   # ── Archived master data ─────────────────────────────────────────────────────
   /master/archived:
     get:
       tags: [Master Data]
-      summary: List archived records for every master-data entity
+      summary: List archived records for every master-data entity (admin only)
+      description: User entries never include password hashes.
       responses:
         '200':
           description: Archived records grouped per entity
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
 
   # ── Clients ─────────────────────────────────────────────────────────────────
   /master/clients:
@@ -152,6 +310,14 @@ paths:
       responses:
         '201':
           description: Created
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/clients/{clientId}:
     put:
       tags: [Master Data]
@@ -171,6 +337,16 @@ paths:
       responses:
         '200':
           description: Updated
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/clients/{clientId}/archive:
     post:
       tags: [Master Data]
@@ -182,7 +358,7 @@ paths:
           schema:
             type: integer
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema:
@@ -190,6 +366,16 @@ paths:
       responses:
         '200':
           description: Archived
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/clients/{clientId}/restore:
     post:
       tags: [Master Data]
@@ -205,6 +391,14 @@ paths:
           description: Restored
         '409':
           description: Not archived, or an active record with the same unique value exists
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/client-areas:
     post:
       tags: [Master Data]
@@ -218,6 +412,14 @@ paths:
       responses:
         '201':
           description: Created
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/client-areas/{clientAreaId}:
     put:
       tags: [Master Data]
@@ -237,6 +439,16 @@ paths:
       responses:
         '200':
           description: Updated
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/client-areas/{clientAreaId}/archive:
     post:
       tags: [Master Data]
@@ -248,7 +460,7 @@ paths:
           schema:
             type: integer
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema:
@@ -256,6 +468,16 @@ paths:
       responses:
         '200':
           description: Archived
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/client-areas/{clientAreaId}/restore:
     post:
       tags: [Master Data]
@@ -271,12 +493,20 @@ paths:
           description: Restored
         '409':
           description: Not archived
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
 
   # ── Teams ────────────────────────────────────────────────────────────────────
   /master/teams:
     post:
       tags: [Master Data]
-      summary: Create an internal team (buId required for new teams)
+      summary: Create an internal team (buId optional; links the team to a business unit)
       requestBody:
         required: true
         content:
@@ -286,6 +516,14 @@ paths:
       responses:
         '201':
           description: Created
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/teams/{internalTeamId}:
     put:
       tags: [Master Data]
@@ -305,6 +543,16 @@ paths:
       responses:
         '200':
           description: Updated
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/teams/{internalTeamId}/archive:
     post:
       tags: [Master Data]
@@ -316,7 +564,7 @@ paths:
           schema:
             type: integer
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema:
@@ -324,6 +572,16 @@ paths:
       responses:
         '200':
           description: Archived
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/teams/{internalTeamId}/restore:
     post:
       tags: [Master Data]
@@ -339,6 +597,14 @@ paths:
           description: Restored
         '409':
           description: Not archived, or an active team with the same name exists
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
 
   # ── Suppliers ────────────────────────────────────────────────────────────────
   /master/suppliers:
@@ -354,6 +620,14 @@ paths:
       responses:
         '201':
           description: Created
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/suppliers/{supplierId}:
     put:
       tags: [Master Data]
@@ -373,6 +647,16 @@ paths:
       responses:
         '200':
           description: Updated
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/suppliers/{supplierId}/archive:
     post:
       tags: [Master Data]
@@ -384,7 +668,7 @@ paths:
           schema:
             type: integer
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema:
@@ -392,6 +676,16 @@ paths:
       responses:
         '200':
           description: Archived
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/suppliers/{supplierId}/restore:
     post:
       tags: [Master Data]
@@ -407,6 +701,14 @@ paths:
           description: Restored
         '409':
           description: Not archived, or an active record with the same unique value exists
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/service-categories:
     post:
       tags: [Master Data]
@@ -420,6 +722,14 @@ paths:
       responses:
         '201':
           description: Created
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/service-categories/{serviceCategoryId}:
     put:
       tags: [Master Data]
@@ -439,6 +749,16 @@ paths:
       responses:
         '200':
           description: Updated
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/service-categories/{serviceCategoryId}/archive:
     post:
       tags: [Master Data]
@@ -450,7 +770,7 @@ paths:
           schema:
             type: integer
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema:
@@ -458,6 +778,16 @@ paths:
       responses:
         '200':
           description: Archived
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/service-categories/{serviceCategoryId}/restore:
     post:
       tags: [Master Data]
@@ -473,6 +803,14 @@ paths:
           description: Restored
         '409':
           description: Not archived, or an active record with the same unique value exists
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/services:
     post:
       tags: [Master Data]
@@ -486,6 +824,14 @@ paths:
       responses:
         '201':
           description: Created
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/services/{serviceId}:
     put:
       tags: [Master Data]
@@ -505,6 +851,16 @@ paths:
       responses:
         '200':
           description: Updated
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/services/{serviceId}/archive:
     post:
       tags: [Master Data]
@@ -516,7 +872,7 @@ paths:
           schema:
             type: integer
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema:
@@ -524,6 +880,16 @@ paths:
       responses:
         '200':
           description: Archived
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/services/{serviceId}/restore:
     post:
       tags: [Master Data]
@@ -539,6 +905,14 @@ paths:
           description: Restored
         '409':
           description: Not archived, or an active service with the same name exists
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
 
   # ── Users ────────────────────────────────────────────────────────────────────
   /master/users:
@@ -554,6 +928,14 @@ paths:
       responses:
         '201':
           description: Created
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/users/{userId}:
     put:
       tags: [Master Data]
@@ -573,6 +955,16 @@ paths:
       responses:
         '200':
           description: Updated
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/users/{userId}/archive:
     post:
       tags: [Master Data]
@@ -584,7 +976,7 @@ paths:
           schema:
             type: integer
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema:
@@ -592,6 +984,16 @@ paths:
       responses:
         '200':
           description: Archived
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/users/{userId}/restore:
     post:
       tags: [Master Data]
@@ -607,6 +1009,14 @@ paths:
           description: Restored
         '409':
           description: Not archived, or an active user with the same email exists
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
 
   # ── Measure lookups ──────────────────────────────────────────────────────────
   /master/measure-categories:
@@ -616,6 +1026,8 @@ paths:
       responses:
         '200':
           description: Measure category list
+        '401':
+          $ref: '#/components/responses/Unauthorized'
     post:
       tags: [Master Data]
       summary: Create a measure category
@@ -628,6 +1040,14 @@ paths:
       responses:
         '201':
           description: Created
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/measure-categories/{measureCategoryId}:
     put:
       tags: [Master Data]
@@ -647,6 +1067,16 @@ paths:
       responses:
         '200':
           description: Updated
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/measure-categories/{measureCategoryId}/archive:
     post:
       tags: [Master Data]
@@ -658,7 +1088,7 @@ paths:
           schema:
             type: integer
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema:
@@ -666,6 +1096,16 @@ paths:
       responses:
         '200':
           description: Archived
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/measure-categories/{measureCategoryId}/restore:
     post:
       tags: [Master Data]
@@ -681,6 +1121,14 @@ paths:
           description: Restored
         '409':
           description: Not archived, or an active record with the same code exists
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/measurement-units:
     get:
       tags: [Master Data]
@@ -688,6 +1136,8 @@ paths:
       responses:
         '200':
           description: Measurement unit list
+        '401':
+          $ref: '#/components/responses/Unauthorized'
     post:
       tags: [Master Data]
       summary: Create a measurement unit
@@ -700,6 +1150,14 @@ paths:
       responses:
         '201':
           description: Created
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/measurement-units/{measurementUnitId}:
     put:
       tags: [Master Data]
@@ -719,6 +1177,16 @@ paths:
       responses:
         '200':
           description: Updated
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/measurement-units/{measurementUnitId}/archive:
     post:
       tags: [Master Data]
@@ -730,7 +1198,7 @@ paths:
           schema:
             type: integer
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema:
@@ -738,6 +1206,16 @@ paths:
       responses:
         '200':
           description: Archived
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/measurement-units/{measurementUnitId}/restore:
     post:
       tags: [Master Data]
@@ -753,6 +1231,14 @@ paths:
           description: Restored
         '409':
           description: Not archived, or an active record with the same code exists
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/measurement-frequencies:
     get:
       tags: [Master Data]
@@ -760,6 +1246,8 @@ paths:
       responses:
         '200':
           description: Measurement frequency list
+        '401':
+          $ref: '#/components/responses/Unauthorized'
     post:
       tags: [Master Data]
       summary: Create a measurement frequency
@@ -772,6 +1260,14 @@ paths:
       responses:
         '201':
           description: Created
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/measurement-frequencies/{measurementFrequencyId}:
     put:
       tags: [Master Data]
@@ -791,6 +1287,16 @@ paths:
       responses:
         '200':
           description: Updated
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/measurement-frequencies/{measurementFrequencyId}/archive:
     post:
       tags: [Master Data]
@@ -802,7 +1308,7 @@ paths:
           schema:
             type: integer
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema:
@@ -810,6 +1316,16 @@ paths:
       responses:
         '200':
           description: Archived
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /master/measurement-frequencies/{measurementFrequencyId}/restore:
     post:
       tags: [Master Data]
@@ -825,6 +1341,14 @@ paths:
           description: Restored
         '409':
           description: Not archived, or an active record with the same code exists
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
 
   # ── Agreements ────────────────────────────────────────────────────────────────
   /agreements:
@@ -837,6 +1361,10 @@ paths:
       responses:
         '200':
           description: Agreement list
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
     post:
       tags: [Agreements]
       summary: Create an agreement with its initial draft version
@@ -849,6 +1377,16 @@ paths:
       responses:
         '201':
           description: Created
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /agreements/next-code:
     get:
       tags: [Agreements]
@@ -872,8 +1410,10 @@ paths:
                   code:
                     type: string
                     example: SLA-0001
-        '400':
-          description: Invalid type
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
   /agreements/{agreementId}:
     get:
       tags: [Agreements]
@@ -883,10 +1423,18 @@ paths:
       responses:
         '200':
           description: Agreement detail
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /agreements/{agreementId}/versions:
     post:
       tags: [Agreements]
-      summary: Clone an existing version into a new draft (clones measures and their RACI)
+      summary: Clone an existing version into a new draft (clones non-archived measures and their RACI)
+      description: |
+        `sourceVersionId` must belong to the agreement (`422`); without it the
+        current version (or the highest version number) is cloned. The new version
+        number is `MAX(version_number) + 1`, computed under a lock on the agreement.
       parameters:
         - $ref: '#/components/parameters/AgreementId'
       requestBody:
@@ -898,10 +1446,25 @@ paths:
       responses:
         '201':
           description: Draft created
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /agreement-versions/{agreementVersionId}:
     put:
       tags: [Agreements]
-      summary: Update a draft or under-review version
+      summary: Update a DRAFT, UNDER_REVIEW or REJECTED version
+      description: |
+        `serviceIds`, `partyLinks` and `raciAssignments` are optional: when omitted
+        the stored values stay unchanged; an empty array clears them. On an
+        UNDER_REVIEW version any edit voids decisions already given and resets
+        every assigned approver to PENDING.
       parameters:
         - $ref: '#/components/parameters/AgreementVersionId'
       requestBody:
@@ -913,6 +1476,16 @@ paths:
       responses:
         '200':
           description: Updated
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /agreement-versions/{agreementVersionId}/raci:
     put:
       tags: [Agreements]
@@ -928,10 +1501,34 @@ paths:
       responses:
         '200':
           description: RACI updated
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /agreement-versions/{agreementVersionId}/status:
     post:
       tags: [Agreements]
-      summary: Transition version status. UNDER_REVIEW validates all measures have an Accountable.
+      summary: Transition version status (DRAFT, UNDER_REVIEW or RETIRED)
+      description: |
+        - UNDER_REVIEW: allowed from DRAFT, REJECTED or UNDER_REVIEW (re-submit).
+          `approverUserIds` is de-duplicated; every id must be an existing,
+          non-archived user other than the submitter (`422`). All measures need an
+          Accountable RACI (`422`). `effectiveFrom` is required (`422`) and may not
+          be earlier than the `effectiveFrom` of the agreement's ACTIVE version
+          (`422`, the version would be superseded immediately on approval; an
+          equal date is allowed). Earlier approvals are voided and a new PENDING
+          round is created.
+        - DRAFT: allowed from UNDER_REVIEW or REJECTED. Pending approvals are voided.
+        - RETIRED: allowed from any status except RETIRED and SUPERSEDED (APPROVED
+          and ACTIVE included). See the API description for how `currentVersionId`
+          is repointed. `comment` is stored in the audit log.
+        Other transitions return `409`.
       parameters:
         - $ref: '#/components/parameters/AgreementVersionId'
       requestBody:
@@ -943,10 +1540,29 @@ paths:
       responses:
         '200':
           description: Status changed
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /agreement-versions/{agreementVersionId}/approvals:
     post:
       tags: [Agreements]
       summary: Record an approval decision by the authenticated approver
+      description: |
+        The version must be UNDER_REVIEW (`409`). The caller must be an assigned
+        approver in the current round (`403`) whose approval is still PENDING
+        (`409`). REJECTED or RETURNED_FOR_REWORK moves the version to REJECTED and
+        voids the remaining pending approvals. The last APPROVED decision moves the
+        version to APPROVED and runs activation. Before it does, the submission
+        checks are repeated: a measure without an Accountable RACI, a missing
+        `effectiveFrom`, or an `effectiveFrom` earlier than the ACTIVE version's
+        returns `409`; the decision is rolled back and stays PENDING.
       parameters:
         - $ref: '#/components/parameters/AgreementVersionId'
       requestBody:
@@ -958,18 +1574,42 @@ paths:
       responses:
         '200':
           description: Approval recorded
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /agreement-versions/{agreementVersionId}/measures:
     get:
       tags: [Measures]
-      summary: List all measures for a version with their RACI assignments
+      summary: List the measures of a version with their RACI assignments
+      description: Archived measures are left out unless `includeArchived=true`.
       parameters:
         - $ref: '#/components/parameters/AgreementVersionId'
+        - name: includeArchived
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: ['true', 'false']
+            default: 'false'
       responses:
         '200':
           description: Measure list
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
     post:
       tags: [Measures]
-      summary: Add a measure to a draft/under-review version
+      summary: Add a measure to an editable version (writes a CREATE history row)
       parameters:
         - $ref: '#/components/parameters/AgreementVersionId'
       requestBody:
@@ -981,10 +1621,21 @@ paths:
       responses:
         '201':
           description: Measure created
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /agreement-versions/{agreementVersionId}/measures/{measureId}:
     put:
       tags: [Measures]
-      summary: Update a measure (creates a history snapshot before update)
+      summary: Update a measure (writes an UPDATE history row with before/after snapshots)
+      description: Archived measures cannot be edited (`409`). A duplicate active name on the version is `409`.
       parameters:
         - $ref: '#/components/parameters/AgreementVersionId'
         - $ref: '#/components/parameters/MeasureId'
@@ -997,19 +1648,100 @@ paths:
       responses:
         '200':
           description: Measure updated
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
     delete:
       tags: [Measures]
-      summary: Delete a measure from a draft version (creates DELETE snapshot to history)
+      deprecated: true
+      summary: Archive a measure (kept for compatibility; measures are never hard-deleted)
+      description: Same as `POST .../archive` without a reason.
       parameters:
         - $ref: '#/components/parameters/AgreementVersionId'
         - $ref: '#/components/parameters/MeasureId'
       responses:
         '204':
-          description: Deleted
+          description: Archived
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /agreement-versions/{agreementVersionId}/measures/{measureId}/archive:
+    post:
+      tags: [Measures]
+      summary: Archive a measure on an editable version (writes an ARCHIVE history row)
+      description: Archiving an already archived measure returns `409`.
+      parameters:
+        - $ref: '#/components/parameters/AgreementVersionId'
+        - $ref: '#/components/parameters/MeasureId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArchiveRequest'
+      responses:
+        '200':
+          description: Archived
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeasureIdResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /agreement-versions/{agreementVersionId}/measures/{measureId}/restore:
+    post:
+      tags: [Measures]
+      summary: Restore an archived measure (writes a RESTORE history row)
+      description: |
+        `409` when the measure is not archived, or when an active measure with the
+        same name already exists on the version.
+      parameters:
+        - $ref: '#/components/parameters/AgreementVersionId'
+        - $ref: '#/components/parameters/MeasureId'
+      responses:
+        '200':
+          description: Restored
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeasureIdResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /agreement-versions/{agreementVersionId}/measures/{measureId}/raci:
     put:
       tags: [Measures]
       summary: Replace all RACI assignments for a measure. Exactly one Accountable required. Teams only.
+      description: Archived measures cannot be changed (`409`).
       parameters:
         - $ref: '#/components/parameters/AgreementVersionId'
         - $ref: '#/components/parameters/MeasureId'
@@ -1022,16 +1754,34 @@ paths:
       responses:
         '200':
           description: Measure RACI updated
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /agreement-versions/{agreementVersionId}/measures/{measureId}/history:
     get:
       tags: [Measures]
       summary: Return snapshot history for a specific measure
+      description: |
+        `changeType` is CREATE, UPDATE, ARCHIVE or RESTORE (DELETE only appears in
+        history written before measures became archive-only). The measure must
+        belong to the version (`404`).
       parameters:
         - $ref: '#/components/parameters/AgreementVersionId'
         - $ref: '#/components/parameters/MeasureId'
       responses:
         '200':
           description: Measure history
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /dashboard/reviews:
     get:
       tags: [Dashboard]
@@ -1039,16 +1789,23 @@ paths:
       responses:
         '200':
           description: Dashboard data
+        '401':
+          $ref: '#/components/responses/Unauthorized'
   /audit:
     get:
       tags: [Audit]
       summary: Return audit log entries (newest first, paginated)
+      description: For non-admins, the data of audit rows about user accounts is redacted.
       parameters:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Offset'
       responses:
         '200':
           description: Audit entries
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
 
 components:
   securitySchemes:
@@ -1056,250 +1813,375 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+  responses:
+    Unauthorized:
+      description: Missing, invalid or expired token, or the user is archived
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    InvalidCredentials:
+      description: Unknown e-mail address or wrong password
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    Forbidden:
+      description: Authenticated but not allowed (not an admin, not in the owning team, or not an assigned approver)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    NotFound:
+      description: The resource does not exist (or the id is not a positive integer)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    Conflict:
+      description: State conflict (duplicate key, immutable or archived record, wrong status, last active admin)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    ValidationError:
+      description: Invalid input (length, format, range, unknown referenced id, password policy, approver list)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    TooManyRequests:
+      description: >-
+        Too many login attempts: 30 failed attempts per client IP per 15 minutes,
+        or the account is in exponential backoff (after 5 failures; 1 s doubling up
+        to 15 minutes). Attempts still being verified count as pending failures
+        towards both limits, so a parallel burst is throttled like a sequential
+        one; once an account's free failures are used up, only one attempt at a
+        time is verified for it
+      headers:
+        Retry-After:
+          description: Seconds until the next attempt is allowed
+          schema: { type: integer }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
   parameters:
     BuId:
       name: buId
       in: path
       required: true
-      schema:
-        type: integer
+      description: Business unit id (`buId` in request and response bodies)
+      schema: { type: integer, minimum: 1 }
     AgreementId:
       name: agreementId
       in: path
       required: true
-      schema:
-        type: integer
+      schema: { type: integer, minimum: 1 }
     AgreementVersionId:
       name: agreementVersionId
       in: path
       required: true
-      schema:
-        type: integer
+      schema: { type: integer, minimum: 1 }
     MeasureId:
       name: measureId
       in: path
       required: true
-      schema:
-        type: integer
+      schema: { type: integer, minimum: 1 }
     Limit:
       name: limit
       in: query
       required: false
-      schema:
-        type: integer
-        minimum: 1
-      description: Maximum number of rows to return
+      schema: { type: integer, minimum: 1, maximum: 1000 }
+      description: Maximum number of rows to return (`/agreements` default 500, max 1000; `/audit` default 200, max 500)
     Offset:
       name: offset
       in: query
       required: false
-      schema:
-        type: integer
-        minimum: 0
+      schema: { type: integer, minimum: 0, maximum: 1000000, default: 0 }
       description: Number of rows to skip
   schemas:
+    ErrorResponse:
+      type: object
+      required: [message, error]
+      properties:
+        message: { type: string }
+        error: { type: string, description: Same text as `message`, kept for older clients }
+    IsoDate:
+      type: string
+      pattern: '^\d{4}-\d{2}-\d{2}$'
+      maxLength: 10
+      description: Date-only value as `yyyy-MM-dd` (must be a real calendar date)
+    Decimal:
+      description: DECIMAL(18,4) as a number or numeric string (at most 14 integer and 4 fraction digits). Returned as a string.
+      oneOf:
+        - type: number
+        - type: string
+          maxLength: 40
+    AuthUser:
+      type: object
+      required: [userAccountId, fullName, emailAddress, isAdmin, internalTeamId]
+      properties:
+        userAccountId: { type: integer }
+        fullName: { type: string }
+        emailAddress: { type: string }
+        isAdmin: { type: boolean }
+        internalTeamId: { type: [integer, 'null'] }
     LoginRequest:
       type: object
       required: [emailAddress, password]
       properties:
-        emailAddress:
-          type: string
-        password:
-          type: string
+        emailAddress: { type: string, minLength: 1, maxLength: 255 }
+        password: { type: string, minLength: 1, maxLength: 1024 }
+    LoginResponse:
+      type: object
+      required: [token, user]
+      properties:
+        token: { type: string, description: JWT bearer token }
+        user: { $ref: '#/components/schemas/AuthUser' }
     ArchiveRequest:
       type: object
+      description: >-
+        Optional. The body may be omitted entirely, even with
+        `Content-Type: application/json`.
       properties:
-        reason: { type: string, nullable: true }
+        reason: { type: [string, 'null'], maxLength: 255 }
+    MeasureIdResponse:
+      type: object
+      required: [agreementMeasureId]
+      properties:
+        agreementMeasureId: { type: integer }
 
     # ── Org hierarchy ──────────────────────────────────────────────────────────
     BusinessUnitCreateRequest:
       type: object
       required: [clientId, buName]
+      description: The response of create is `{ buId }`; `buCode` is a slug of the name (at most 50 characters).
       properties:
-        clientId: { type: integer, description: "Client that owns this BU" }
-        buName: { type: string }
-        description: { type: string, nullable: true }
+        clientId: { type: integer, minimum: 1, description: "Client that owns this BU (optional on update: omitted keeps the current client)" }
+        buName: { type: string, minLength: 1, maxLength: 200 }
+        description: { type: [string, 'null'], maxLength: 65535 }
     ClientCreateRequest:
       type: object
       required: [clientName]
       properties:
-        clientName: { type: string }
-        clientType: { type: string, nullable: true }
+        clientName: { type: string, minLength: 1, maxLength: 255 }
+        clientType: { type: [string, 'null'], maxLength: 100 }
     ClientAreaCreateRequest:
       type: object
       required: [clientId, areaName]
       properties:
-        clientId: { type: integer }
-        areaName: { type: string }
-        areaType: { type: string, nullable: true }
+        clientId: { type: integer, minimum: 1, description: Optional on update (omitted keeps the current client) }
+        areaName: { type: string, minLength: 1, maxLength: 255 }
+        areaType: { type: [string, 'null'], maxLength: 100 }
     InternalTeamCreateRequest:
       type: object
       required: [teamName]
-      description: "buId is required for new teams; nullable only for migration of legacy data."
       properties:
-        teamName: { type: string }
-        buId: { type: integer, nullable: true, description: "Business unit that owns this team" }
-        description: { type: string, nullable: true }
+        teamName: { type: string, minLength: 1, maxLength: 255 }
+        buId: { type: [integer, 'null'], minimum: 1, description: "Business unit that owns this team (optional)" }
+        description: { type: [string, 'null'], maxLength: 65535 }
     SupplierCreateRequest:
       type: object
       required: [supplierName]
       properties:
-        supplierName: { type: string }
-        supplierType: { type: string, nullable: true }
+        supplierName: { type: string, minLength: 1, maxLength: 255 }
+        supplierType: { type: [string, 'null'], maxLength: 100 }
     ServiceCategoryCreateRequest:
       type: object
       required: [categoryName]
       properties:
-        categoryName: { type: string }
+        categoryName: { type: string, minLength: 1, maxLength: 255 }
     ServiceCategoryUpdateRequest:
       type: object
       required: [categoryCode, categoryName]
       properties:
-        categoryCode: { type: string }
-        categoryName: { type: string }
+        categoryCode: { type: string, minLength: 1, maxLength: 100 }
+        categoryName: { type: string, minLength: 1, maxLength: 255 }
     ServiceCreateRequest:
       type: object
       required: [serviceName]
       properties:
-        serviceCategoryId: { type: integer, nullable: true }
-        serviceName: { type: string }
-        serviceDescription: { type: string, nullable: true }
-        serviceOwnerTeamId: { type: integer, nullable: true }
+        serviceCategoryId: { type: [integer, 'null'], minimum: 1 }
+        serviceName: { type: string, minLength: 1, maxLength: 255 }
+        serviceDescription: { type: [string, 'null'], maxLength: 65535 }
+        serviceOwnerTeamId: { type: [integer, 'null'], minimum: 1 }
 
     # ── Users — login only; carry a team role ──────────────────────────────────
+    Password:
+      type: string
+      minLength: 12
+      maxLength: 1024
+      description: At least 12 characters with at least one letter and one digit (`422` otherwise).
     UserCreateRequest:
       type: object
       required: [fullName, emailAddress, password]
       properties:
-        fullName: { type: string }
-        emailAddress: { type: string }
-        password: { type: string }
-        internalTeamId: { type: integer, nullable: true, description: "Team this user belongs to" }
-        teamRoleId: { type: integer, nullable: true, description: "Role within the team (Snr Manager, Manager, etc.)" }
+        fullName: { type: string, minLength: 1, maxLength: 255 }
+        emailAddress: { type: string, minLength: 1, maxLength: 255 }
+        password: { $ref: '#/components/schemas/Password' }
+        internalTeamId: { type: [integer, 'null'], minimum: 1, description: "Team this user belongs to" }
+        teamRoleId: { type: [integer, 'null'], minimum: 1, description: "Role within the team (Snr Manager, Manager, etc.)" }
         isAdmin: { type: boolean }
     UserUpdateRequest:
       type: object
       required: [fullName, emailAddress]
+      description: |
+        `internalTeamId`, `teamRoleId` and `isAdmin` are optional: omitted keeps the
+        stored value, `null` clears the team or team role. Demoting the last active admin is
+        `409`. `password` empty or null keeps the current password.
       properties:
-        fullName: { type: string }
-        emailAddress: { type: string }
-        password: { type: string, nullable: true }
-        internalTeamId: { type: integer, nullable: true }
-        teamRoleId: { type: integer, nullable: true }
+        fullName: { type: string, minLength: 1, maxLength: 255 }
+        emailAddress: { type: string, minLength: 1, maxLength: 255 }
+        password:
+          oneOf:
+            - $ref: '#/components/schemas/Password'
+            - { type: string, maxLength: 0 }
+            - { type: 'null' }
+        internalTeamId: { type: [integer, 'null'], minimum: 1 }
+        teamRoleId: { type: [integer, 'null'], minimum: 1 }
+        isAdmin: { type: boolean }
 
     # ── Measure lookup schemas ─────────────────────────────────────────────────
     MeasureCategoryCreateRequest:
       type: object
       required: [categoryCode, categoryName]
       properties:
-        categoryCode: { type: string }
-        categoryName: { type: string }
+        categoryCode: { type: string, minLength: 1, maxLength: 100 }
+        categoryName: { type: string, minLength: 1, maxLength: 255 }
     MeasurementUnitCreateRequest:
       type: object
       required: [unitCode, unitName]
       properties:
-        unitCode: { type: string }
-        unitName: { type: string }
-        unitSymbol: { type: string, nullable: true }
+        unitCode: { type: string, minLength: 1, maxLength: 50 }
+        unitName: { type: string, minLength: 1, maxLength: 100 }
+        unitSymbol: { type: [string, 'null'], maxLength: 20 }
     MeasurementFrequencyCreateRequest:
       type: object
       required: [frequencyCode, frequencyName]
       properties:
-        frequencyCode: { type: string }
-        frequencyName: { type: string }
+        frequencyCode: { type: string, minLength: 1, maxLength: 50 }
+        frequencyName: { type: string, minLength: 1, maxLength: 100 }
     MeasureCreateRequest:
       type: object
       required: [measureName]
+      description: >-
+        A duplicate active `measureName` on the same version is `409`. On update
+        (PUT), optional fields that are omitted keep their stored value and `null`
+        clears them.
       properties:
-        measureCategoryId: { type: integer, nullable: true }
-        measureName: { type: string }
-        measureDescription: { type: string, nullable: true }
-        measurementUnitId: { type: integer, nullable: true }
-        targetValue: { type: string, nullable: true, description: "Decimal as string e.g. '99.9500'" }
-        thresholdValue: { type: string, nullable: true }
-        formula: { type: string, nullable: true, description: "Markdown formula/calculation method" }
-        measurementSource: { type: string, nullable: true }
-        measurementFrequencyId: { type: integer, nullable: true }
-        reportingPeriod: { type: string, nullable: true }
-        sortOrder: { type: integer, default: 0 }
+        measureCategoryId: { type: [integer, 'null'], minimum: 1 }
+        measureName: { type: string, minLength: 1, maxLength: 255 }
+        measureDescription: { type: [string, 'null'], maxLength: 65535 }
+        measurementUnitId: { type: [integer, 'null'], minimum: 1 }
+        targetValue:
+          oneOf:
+            - $ref: '#/components/schemas/Decimal'
+            - { type: 'null' }
+        thresholdValue:
+          oneOf:
+            - $ref: '#/components/schemas/Decimal'
+            - { type: 'null' }
+        formula: { type: [string, 'null'], maxLength: 65535, description: "Markdown formula/calculation method" }
+        measurementSource: { type: [string, 'null'], maxLength: 65535 }
+        measurementFrequencyId: { type: [integer, 'null'], minimum: 1 }
+        reportingPeriod: { type: [string, 'null'], maxLength: 100 }
+        sortOrder: { type: integer, minimum: -1000000, maximum: 1000000, default: 0 }
 
     # ── RACI — teams only, no user assignments ─────────────────────────────────
     RaciAssignment:
       type: object
       required: [roleCode]
-      description: "Exactly one target (internalTeamId, clientId, or supplierId) must be set. userAccountId is NOT accepted."
+      description: "At least one target (internalTeamId, clientId, or supplierId) must be set. userAccountId is NOT accepted."
       properties:
         roleCode: { type: string, enum: [R, A, C, I] }
-        internalTeamId: { type: integer, nullable: true }
-        clientId: { type: integer, nullable: true }
-        supplierId: { type: integer, nullable: true }
-        notes: { type: string, nullable: true }
+        internalTeamId: { type: [integer, 'null'], minimum: 1 }
+        clientId: { type: [integer, 'null'], minimum: 1 }
+        supplierId: { type: [integer, 'null'], minimum: 1 }
+        notes: { type: [string, 'null'], maxLength: 65535 }
     PartyLink:
       type: object
       required: [partyType, roleLabel]
       properties:
         partyType: { type: string, enum: [CLIENT, SUPPLIER, TEAM] }
-        roleLabel: { type: string }
-        clientId: { type: integer, nullable: true }
-        internalTeamId: { type: integer, nullable: true }
-        supplierId: { type: integer, nullable: true }
-        notes: { type: string, nullable: true }
+        roleLabel: { type: string, minLength: 1, maxLength: 100 }
+        clientId: { type: [integer, 'null'], minimum: 1 }
+        internalTeamId: { type: [integer, 'null'], minimum: 1 }
+        supplierId: { type: [integer, 'null'], minimum: 1 }
+        notes: { type: [string, 'null'], maxLength: 65535 }
 
     # ── Agreements — ownership is team-based ───────────────────────────────────
     AgreementCreateRequest:
       type: object
       required: [agreementTypeCode, agreementCode, agreementTitle, versionTitle, raciAssignments]
+      description: >-
+        A duplicate `agreementCode` is `409`. Non-admins must set `owningTeamId`
+        to their own team; another team, `null` or omitting it is `403`.
       properties:
         agreementTypeCode: { type: string, enum: [SLA, OLA] }
-        agreementCode: { type: string }
-        agreementTitle: { type: string }
-        clientId: { type: integer, nullable: true }
-        owningTeamId: { type: integer, nullable: true }
-        versionTitle: { type: string }
-        summaryOfChanges: { type: string, nullable: true }
-        documentBody: { type: string, nullable: true }
+        agreementCode: { type: string, minLength: 1, maxLength: 100 }
+        agreementTitle: { type: string, minLength: 1, maxLength: 255 }
+        clientId: { type: [integer, 'null'], minimum: 1 }
+        owningTeamId: { type: [integer, 'null'], minimum: 1 }
+        versionTitle: { type: string, minLength: 1, maxLength: 255 }
+        summaryOfChanges: { type: [string, 'null'], maxLength: 65535 }
+        documentBody: { type: [string, 'null'], maxLength: 1000000 }
         documentFormatCode: { type: string, enum: [MARKDOWN, HTML, TEXT], default: MARKDOWN }
-        effectiveFrom: { type: string, format: date, nullable: true }
-        reviewDueDate: { type: string, format: date, nullable: true }
-        ownerTeamId: { type: integer, nullable: true, description: "Team responsible for this version" }
+        effectiveFrom:
+          oneOf:
+            - $ref: '#/components/schemas/IsoDate'
+            - { type: 'null' }
+        reviewDueDate:
+          oneOf:
+            - $ref: '#/components/schemas/IsoDate'
+            - { type: 'null' }
+        ownerTeamId: { type: [integer, 'null'], minimum: 1, description: "Team responsible for this version" }
         serviceIds:
           type: array
-          items: { type: integer }
+          maxItems: 500
+          items: { type: integer, minimum: 1 }
         partyLinks:
           type: array
+          maxItems: 200
           items:
             $ref: '#/components/schemas/PartyLink'
         raciAssignments:
           type: array
+          maxItems: 200
           items:
             $ref: '#/components/schemas/RaciAssignment'
     CloneVersionRequest:
       type: object
       properties:
-        sourceVersionId: { type: integer, nullable: true }
-        versionTitle: { type: string, nullable: true }
-        summaryOfChanges: { type: string, nullable: true }
+        sourceVersionId: { type: [integer, 'null'], minimum: 1, description: Must belong to the agreement (`422`) }
+        versionTitle: { type: [string, 'null'], maxLength: 255 }
+        summaryOfChanges: { type: [string, 'null'], maxLength: 65535 }
     AgreementVersionUpdateRequest:
       type: object
       required: [versionTitle]
+      description: Optional fields that are omitted keep their stored value; `null` clears them.
       properties:
-        versionTitle: { type: string }
-        summaryOfChanges: { type: string, nullable: true }
-        documentBody: { type: string, nullable: true }
-        documentFormatCode: { type: string, enum: [MARKDOWN, HTML, TEXT], default: MARKDOWN }
-        effectiveFrom: { type: string, format: date, nullable: true }
-        reviewDueDate: { type: string, format: date, nullable: true }
-        ownerTeamId: { type: integer, nullable: true, description: "Team responsible for this version" }
+        versionTitle: { type: string, minLength: 1, maxLength: 255 }
+        summaryOfChanges: { type: [string, 'null'], maxLength: 65535 }
+        documentBody: { type: [string, 'null'], maxLength: 1000000 }
+        documentFormatCode: { type: string, enum: [MARKDOWN, HTML, TEXT], description: Omitted keeps the stored format }
+        effectiveFrom:
+          oneOf:
+            - $ref: '#/components/schemas/IsoDate'
+            - { type: 'null' }
+        reviewDueDate:
+          oneOf:
+            - $ref: '#/components/schemas/IsoDate'
+            - { type: 'null' }
+        ownerTeamId: { type: [integer, 'null'], minimum: 1, description: "Team responsible for this version" }
         serviceIds:
           type: array
-          items: { type: integer }
+          maxItems: 500
+          description: Optional. Omitted keeps the stored services; an empty array clears them.
+          items: { type: integer, minimum: 1 }
         partyLinks:
           type: array
+          maxItems: 200
+          description: Optional. Omitted keeps the stored parties; an empty array clears them.
           items:
             $ref: '#/components/schemas/PartyLink'
         raciAssignments:
           type: array
-          description: "Optional — when provided, replaces the version's RACI assignments (exactly one Accountable required)."
+          maxItems: 200
+          description: "Optional. When provided, replaces the version's RACI assignments (exactly one Accountable required)."
           items:
             $ref: '#/components/schemas/RaciAssignment'
     RaciUpdateRequest:
@@ -1308,6 +2190,7 @@ components:
       properties:
         assignments:
           type: array
+          maxItems: 200
           items:
             $ref: '#/components/schemas/RaciAssignment'
     VersionStatusTransitionRequest:
@@ -1318,11 +2201,14 @@ components:
           type: string
           enum: [DRAFT, UNDER_REVIEW, RETIRED]
         comment:
-          type: string
-          nullable: true
+          type: [string, 'null']
+          maxLength: 65535
+          description: Stored in the audit log (e.g. the retire reason)
         approverUserIds:
           type: array
-          items: { type: integer }
+          maxItems: 50
+          description: Required (at least one) for UNDER_REVIEW. De-duplicated; must be existing non-archived users other than the submitter.
+          items: { type: integer, minimum: 1 }
     ApprovalDecisionRequest:
       type: object
       required: [decision]
@@ -1331,5 +2217,5 @@ components:
           type: string
           enum: [APPROVED, REJECTED, RETURNED_FOR_REWORK]
         comment:
-          type: string
-          nullable: true
+          type: [string, 'null']
+          maxLength: 65535

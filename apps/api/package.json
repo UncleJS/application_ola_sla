@@ -1,12 +1,14 @@
 {
   "name": "@application-ola-sla/api",
+  "license": "AGPL-3.0-or-later",
   "version": "0.0.1",
   "type": "module",
   "scripts": {
     "dev": "bun --watch src/index.ts",
     "start": "bun src/index.ts",
     "typecheck": "tsc --noEmit",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "bun test src"
   },
   "dependencies": {
     "@application-ola-sla/db": "workspace:*",
