@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 UncleJS
+[Unit]
+Description=application-ola-sla phpMyAdmin container
+Requires=application-ola-sla-pod-pod.service application-ola-sla-db.service
+After=application-ola-sla-pod-pod.service application-ola-sla-db.service
+
+[Container]
+Image=docker.io/library/phpmyadmin:5.2.3-apache
+ContainerName=application-ola-sla-phpmyadmin
+Pod=application-ola-sla-pod.pod
+Environment=PMA_HOST=127.0.0.1
+Environment=PMA_PORT=3306
+Environment=PMA_ABSOLUTE_URI=http://127.0.0.1:10205/
+Label=io.application-ola-sla.project=application-ola-sla
+
+[Service]
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

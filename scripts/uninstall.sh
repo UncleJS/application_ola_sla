@@ -1,220 +1,142 @@
 #!/usr/bin/env bash
-# uninstall.sh — Teardown with selectable levels.
-# Each level includes all levels above it.
-#
-# Usage: scripts/uninstall.sh [LEVEL] [--force|-f]
-#
-#   --stop,       -s   Stop systemd services only
-#   --containers, -c   + remove containers + quadlet unit files
-#   --volumes,    -v   + delete named volumes  ⚠  DESTROYS DB DATA
-#   --images,     -i   + remove local dev image
-#   --all,        -a   Total scorched-earth teardown (all of the above)
-#   --force,      -f   Skip confirmation prompts
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 UncleJS
+# uninstall.sh — Remove everything the repo created, except volumes and Quadlet units by default.
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
-PROJECT_NAME="application-ola-sla"
-SYSTEMD_DIR="${HOME}/.config/containers/systemd"
-LOCAL_IMAGE="localhost/${PROJECT_NAME}-dev:latest"
+usage() {
+  cat <<USAGE
+Usage: scripts/uninstall.sh [--purge] [--remove-quadlets] [--force|-f] [-h|--help]
 
-# ── Colours ───────────────────────────────────────────────────────────────────
-RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
-CYAN='\033[0;36m'; BOLD='\033[1m'; RESET='\033[0m'
+Default: stop services, reset failed units, remove containers, the pod, the built
+image(s) + dangling labelled layers, pulled base images (unless in use), networks,
+secrets and stray files under \$HOME. Volumes and Quadlet units are KEPT.
 
-info()    { echo -e "${CYAN}[uninstall]${RESET} $*"; }
-success() { echo -e "${GREEN}[uninstall]${RESET} $*"; }
-warn()    { echo -e "${YELLOW}[uninstall]${RESET} $*"; }
-die()     { echo -e "${RED}[uninstall] ERROR:${RESET} $*" >&2; exit 1; }
+  --purge            also remove the named volumes (DESTROYS database data)
+  --remove-quadlets  also remove the repo's units from ${SYSTEMD_DIR} + daemon-reload
+  --volumes, -v      deprecated alias for --purge
+  --force, -f        skip the confirmation prompt for --purge
 
-# ── Resource lists ────────────────────────────────────────────────────────────
-# Stop order = reverse of start order
-SERVICES_STOP=(
-  "${PROJECT_NAME}-web-dev.service"
-  "${PROJECT_NAME}-api-dev.service"
-  "${PROJECT_NAME}-dev.service"
-  "${PROJECT_NAME}-phpmyadmin.service"
-  "${PROJECT_NAME}-db.service"
-  "${PROJECT_NAME}-pod-pod.service"
-)
-
-CONTAINERS=(
-  "${PROJECT_NAME}-web-dev"
-  "${PROJECT_NAME}-api-dev"
-  "${PROJECT_NAME}-dev"
-  "${PROJECT_NAME}-phpmyadmin"
-  "${PROJECT_NAME}-db"
-)
-
-VOLUMES=(
-  "systemd-${PROJECT_NAME}-dev"
-  "systemd-${PROJECT_NAME}-db"
-)
-
-# ── Usage ─────────────────────────────────────────────────────────────────────
-print_usage() {
-  echo -e "${BOLD}Usage:${RESET} $(basename "$0") [LEVEL] [--force|-f]"
-  echo ""
-  echo -e "${BOLD}Teardown levels${RESET} (each includes all levels above it):"
-  echo "  --stop,       -s   Stop systemd services only"
-  echo "  --containers, -c   + remove containers + quadlet unit files"
-  echo "  --volumes,    -v   + delete named volumes  ⚠  DESTROYS DB DATA"
-  echo "  --images,     -i   + remove local dev image (${LOCAL_IMAGE})"
-  echo "  --all,        -a   Total scorched-earth teardown"
-  echo ""
-  echo -e "${BOLD}Options:${RESET}"
-  echo "  --force, -f        Skip confirmation prompts"
-  echo "  --help,  -h        Show this help"
-  echo ""
-  echo -e "${BOLD}Examples:${RESET}"
-  echo "  scripts/uninstall.sh --stop             # pause services"
-  echo "  scripts/uninstall.sh --containers       # clean slate for reinstall"
-  echo "  scripts/uninstall.sh --all --force      # nuke everything, no prompts"
+--purge --remove-quadlets leaves nothing from the repo on the host (except the checkout).
+Exits non-zero if anything that should be gone remains.
+USAGE
 }
+handle_help usage "$@"
 
-# ── Flag parsing ──────────────────────────────────────────────────────────────
-LEVEL=""
-FORCE=false
-
+PURGE=false; RM_QUADLETS=false; FORCE=false
 for arg in "$@"; do
   case "$arg" in
-    --stop|-s)       LEVEL="stop"       ;;
-    --containers|-c) LEVEL="containers" ;;
-    --volumes|-v)    LEVEL="volumes"    ;;
-    --images|-i)     LEVEL="images"     ;;
-    --all|-a)        LEVEL="all"        ;;
-    --force|-f)      FORCE=true         ;;
-    --help|-h)       print_usage; exit 0 ;;
-    *) die "Unknown argument: '${arg}'\nRun with --help for usage." ;;
+    --purge) PURGE=true ;;
+    --volumes|-v) warn "--volumes is deprecated; use --purge"; PURGE=true ;;
+    --remove-quadlets) RM_QUADLETS=true ;;
+    --force|-f) FORCE=true ;;
+    *) die "Unknown option: '$arg' (see --help)" ;;
   esac
 done
 
-[[ -z "$LEVEL" ]] && { print_usage; exit 1; }
+command -v podman >/dev/null 2>&1 || die "podman not found"
+command -v systemctl >/dev/null 2>&1 || die "systemctl not found"
 
-# ── Level comparison helper ───────────────────────────────────────────────────
-# Returns 0 (true) if current LEVEL is >= the given level
-LEVEL_ORDER=(stop containers volumes images all)
+if $PURGE && ! $FORCE; then
+  warn "--purge deletes volumes (database data): ${VOLUMES[*]}"
+  read -r -p "Type 'yes' to continue: " ans
+  [[ "$ans" == "yes" ]] || die "Aborted."
+fi
 
-level_index() {
-  local target="$1"
-  for i in "${!LEVEL_ORDER[@]}"; do
-    [[ "${LEVEL_ORDER[$i]}" == "$target" ]] && echo "$i" && return
-  done
-  echo "-1"
-}
+KEPT=()
 
-level_gte() {
-  [[ $(level_index "$LEVEL") -ge $(level_index "$1") ]]
-}
-
-# ── Confirmation prompt ───────────────────────────────────────────────────────
-confirm() {
-  $FORCE && return 0
-  echo ""
-  echo -e "${YELLOW}  ⚠  WARNING: $1${RESET}"
-  echo -n "  Continue? [y/N] "
-  read -r reply
-  echo ""
-  [[ "$reply" =~ ^[Yy]$ ]] || { info "Aborted."; exit 0; }
-}
-
-# ── Summary header ────────────────────────────────────────────────────────────
-echo ""
-echo -e "${BOLD}${RED}=== Uninstall: ${PROJECT_NAME} ===${RESET}"
-echo -e "  Level:  ${BOLD}${LEVEL}${RESET}"
-echo -e "  Force:  ${BOLD}${FORCE}${RESET}"
-echo ""
-
-# ═════════════════════════════════════════════════════════════════════════════
-# LEVEL: stop — always runs
-# ═════════════════════════════════════════════════════════════════════════════
+# 1. Stop services and clear failed state
 info "Stopping services ..."
-for svc in "${SERVICES_STOP[@]}"; do
-  if systemctl --user stop "${svc}" >/dev/null 2>&1; then
-    info "  ✓ stopped ${svc}"
+for svc in "${SERVICES_STOP[@]}" "${VOLUME_SERVICES[@]}"; do systemctl --user stop "$svc" >/dev/null 2>&1 || true; done
+systemctl --user reset-failed "${SERVICES_STOP[@]}" "${VOLUME_SERVICES[@]}" >/dev/null 2>&1 || true
+
+# 2. Containers (incl. build/init leftovers) and pod (incl. infra)
+info "Removing containers and pod ..."
+podman rm -f "${CONTAINERS[@]}" >/dev/null 2>&1 || true
+mapfile -t ids < <(podman ps -a -q --filter "label=${LABEL}"; podman ps -a --external --format '{{.Names}}' 2>/dev/null | own_names)
+if ((${#ids[@]})); then printf '%s\n' "${ids[@]}" | sort -u | xargs -r podman rm -f >/dev/null 2>&1 || true; fi
+podman pod rm -f "${POD}" >/dev/null 2>&1 || true
+mapfile -t pods < <(podman pod ls -q --filter "label=${LABEL}"; podman pod ls --format '{{.Name}}' | own_names)
+if ((${#pods[@]})); then printf '%s\n' "${pods[@]}" | sort -u | xargs -r podman pod rm -f >/dev/null 2>&1 || true; fi
+
+# 3. Built images, labelled/dangling layers, build cache
+info "Removing built images ..."
+podman rmi -f "${LOCAL_IMAGE}" >/dev/null 2>&1 || true
+mapfile -t imgs < <(podman images -q --filter "label=${LABEL}")
+if ((${#imgs[@]})); then printf '%s\n' "${imgs[@]}" | sort -u | xargs -r podman rmi -f >/dev/null 2>&1 || true; fi
+podman image prune -f --filter "label=${LABEL}" >/dev/null 2>&1 || true
+# No "podman builder prune": it would wipe every project's build cache, not just ours.
+
+# 4. Base / third-party images, unless another container uses them
+info "Removing pulled base images ..."
+for img in "${BASE_IMAGES[@]}"; do
+  if ! podman image exists "$img" 2>/dev/null; then continue; fi
+  if [[ -n "$(podman ps -a -q --filter "ancestor=${img}" 2>/dev/null)" ]]; then
+    warn "Skipped ${img}: still used by another container"
+    KEPT+=("image ${img} (in use)")
+  elif podman rmi "$img" >/dev/null 2>&1; then
+    info "  removed ${img}"
   else
-    info "  – skipped ${svc} (not active or not found)"
+    warn "Skipped ${img}: could not remove (shared with another image)"
+    KEPT+=("image ${img} (shared)")
   fi
 done
 
-# ═════════════════════════════════════════════════════════════════════════════
-# LEVEL: containers
-# ═════════════════════════════════════════════════════════════════════════════
-if level_gte containers; then
-  echo ""
-  info "Removing containers ..."
-  for ctr in "${CONTAINERS[@]}"; do
-    if podman rm -f "${ctr}" >/dev/null 2>&1; then
-      info "  ✓ removed container ${ctr}"
-    else
-      info "  – skipped container ${ctr} (not found)"
-    fi
-  done
+# 5. Networks and secrets
+info "Removing networks and secrets ..."
+mapfile -t nets < <(podman network ls --format '{{.Name}}' | own_names; podman network ls -q --filter "label=${LABEL}")
+if ((${#nets[@]})); then printf '%s\n' "${nets[@]}" | sort -u | xargs -r podman network rm -f >/dev/null 2>&1 || true; fi
+mapfile -t secs < <(podman secret ls --format '{{.Name}}' 2>/dev/null | own_names)
+if ((${#secs[@]})); then printf '%s\n' "${secs[@]}" | xargs -r podman secret rm >/dev/null 2>&1 || true; fi
 
-  info "Removing pod: ${PROJECT_NAME}-pod ..."
-  if podman pod rm -f "${PROJECT_NAME}-pod" >/dev/null 2>&1; then
-    info "  ✓ removed pod ${PROJECT_NAME}-pod"
-  else
-    info "  – skipped pod ${PROJECT_NAME}-pod (not found)"
-  fi
+# 6. Other files written under $HOME
+rm -f "${STALE_ENV}"
 
-  echo ""
-  info "Removing quadlet unit files from ${SYSTEMD_DIR}/ ..."
-  REMOVED_QUADLETS=0
-  for pattern in \
-    "${SYSTEMD_DIR}"/application-ola-sla-*.container \
-    "${SYSTEMD_DIR}"/application-ola-sla-*.volume \
-    "${SYSTEMD_DIR}"/application-ola-sla-*.pod; do
-    if [[ -f "$pattern" ]]; then
-      rm -f "$pattern"
-      info "  ✓ removed $(basename "$pattern")"
-      ((REMOVED_QUADLETS++)) || true
-    fi
-  done
-  [[ $REMOVED_QUADLETS -eq 0 ]] && info "  – no quadlet files found"
-
-  info "Reloading systemd user daemon ..."
-  systemctl --user daemon-reload
-fi
-
-# ═════════════════════════════════════════════════════════════════════════════
-# LEVEL: volumes
-# ═════════════════════════════════════════════════════════════════════════════
-if level_gte volumes; then
-  confirm "This will permanently delete all named volumes, including the database. This CANNOT be undone."
-  echo ""
+# 7. Volumes (--purge)
+if $PURGE; then
   info "Removing volumes ..."
-  for vol in "${VOLUMES[@]}"; do
-    if podman volume rm -f "${vol}" >/dev/null 2>&1; then
-      info "  ✓ removed volume ${vol}"
-    else
-      info "  – skipped volume ${vol} (not found)"
-    fi
-  done
+  mapfile -t vols < <(podman volume ls --format '{{.Name}}' | own_names; podman volume ls -q --filter "label=${LABEL}")
+  if ((${#vols[@]})); then printf '%s\n' "${vols[@]}" | sort -u | xargs -r podman volume rm -f >/dev/null 2>&1 || true; fi
+else
+  KEPT+=("volumes: $(podman volume ls --format '{{.Name}}' 2>/dev/null | own_names | tr '\n' ' ')(use --purge to remove)")
 fi
 
-# ═════════════════════════════════════════════════════════════════════════════
-# LEVEL: images
-# ═════════════════════════════════════════════════════════════════════════════
-if level_gte images; then
-  echo ""
-  info "Removing local dev image: ${LOCAL_IMAGE} ..."
-  if podman rmi -f "${LOCAL_IMAGE}" >/dev/null 2>&1; then
-    info "  ✓ removed ${LOCAL_IMAGE}"
-  else
-    info "  – skipped ${LOCAL_IMAGE} (not found)"
-  fi
+# 8. Quadlet units (--remove-quadlets)
+if $RM_QUADLETS; then
+  info "Removing Quadlet units from ${SYSTEMD_DIR} ..."
+  unit_files | xargs -r rm -f
+  systemctl --user daemon-reload
+  systemctl --user reset-failed "${SERVICES_STOP[@]}" "${VOLUME_SERVICES[@]}" >/dev/null 2>&1 || true
+else
+  KEPT+=("Quadlet units in ${SYSTEMD_DIR} (use --remove-quadlets to remove)")
 fi
 
-# ── Done ──────────────────────────────────────────────────────────────────────
-echo ""
-success "Teardown complete  (level: ${LEVEL})"
-echo ""
+# 9. Leftover check
+info "Checking for leftovers ..."
+LEFT=()
+# add() must run in this shell (not a pipeline subshell) so LEFT+= sticks: feed it via < <(...).
+add() { while IFS= read -r l; do [[ -n "$l" ]] && LEFT+=("$1: $l"); done; return 0; }
+add container < <(podman ps -a --external --format '{{.Names}}' | own_names)
+add pod < <(podman pod ls --format '{{.Name}}' | own_names)
+add image < <(podman images --format '{{.Repository}}:{{.Tag}}' | grep -Fx "${LOCAL_IMAGE}" || true)
+add "labelled image" < <(podman images -q --filter "label=${LABEL}")
+add network < <(podman network ls --format '{{.Name}}' | own_names)
+add secret < <(podman secret ls --format '{{.Name}}' | own_names)
+[[ -e "${STALE_ENV}" ]] && LEFT+=("file: ${STALE_ENV}")
+if $PURGE; then add volume < <(podman volume ls --format '{{.Name}}' | own_names); fi
+if $RM_QUADLETS; then
+  # Loaded or active systemd units left behind once their unit files are gone.
+  add "systemd unit" < <(systemctl --user list-units --all --plain --no-legend "${PROJECT_NAME}-*" 2>/dev/null \
+    | awk '{print $1}' | grep -E "^${PROJECT_NAME}-(pod-pod|db|dev|api-dev|web-dev|phpmyadmin|db-volume|dev-volume)\.service$" || true)
+  while IFS= read -r f; do if [[ -e "$f" ]]; then LEFT+=("unit file: $f"); fi; done < <(unit_files)
+fi
 
-case "$LEVEL" in
-  stop)
-    info "Services are stopped. Restart: ${BOLD}scripts/start.sh${RESET}"
-    ;;
-  containers|volumes|images|all)
-    info "To reinstall:  ${BOLD}scripts/install.sh${RESET}"
-    ;;
-esac
-echo ""
+if ((${#KEPT[@]})); then
+  echo ""; info "Kept:"; printf '  - %s\n' "${KEPT[@]}"
+fi
+if ((${#LEFT[@]})); then
+  echo ""; warn "Leftovers that should be gone:"; printf '  - %s\n' "${LEFT[@]}"
+  exit 1
+fi
+success "Uninstall complete; no leftovers."

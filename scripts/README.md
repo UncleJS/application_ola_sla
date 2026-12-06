@@ -1,15 +1,15 @@
 # Operations Scripts
 
-[![License: CC BY-NC-SA 4.0](https://img.shields.io/badge/License-CC%20BY--NC--SA%204.0-lightgrey.svg)](../LICENSE.md)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](../LICENSE)
 [![Bun](https://img.shields.io/badge/runtime-Bun-f9f1e1?logo=bun&logoColor=black)](https://bun.sh)
 [![Podman](https://img.shields.io/badge/containers-Podman%20rootless-892ca0?logo=podman&logoColor=white)](https://podman.io)
 [![Shell](https://img.shields.io/badge/scripts-Bash-4eaa25?logo=gnubash&logoColor=white)](https://www.gnu.org/software/bash/)
 
 Lifecycle management scripts for the **Agreement Management Repository** dev stack.
 
-All scripts run on the **host machine** — not inside containers. They are self-contained: paths are resolved relative to the script's own location, so they can be invoked from any working directory.
+All host scripts call only `podman` and `systemctl --user`; the real work happens in containers. Paths are resolved relative to the script's own location, so they can be invoked from any working directory. Every script supports `-h` / `--help`, and all are idempotent.
 
-> **Source rebuilds** use `./dev.sh` at the repo root (not covered here). Use that after any source code change. The scripts in this directory handle infrastructure lifecycle only.
+> **Source rebuilds** use `./dev.sh` at the repo root (a thin wrapper: stop, install, start). The scripts in this directory handle infrastructure lifecycle.
 
 ---
 
@@ -17,14 +17,23 @@ All scripts run on the **host machine** — not inside containers. They are self
 
 - [Quick Reference](#quick-reference)
 - [Prerequisites](#prerequisites)
+- [common.sh](#commonsh)
 - [install.sh](#installsh)
-- [uninstall.sh](#uninstallsh)
+  - [Install usage](#install-usage)
+  - [Install steps](#install-steps)
+- [build.sh](#buildsh)
 - [start.sh](#startsh)
 - [stop.sh](#stopsh)
+  - [Stop order](#stop-order)
+- [restart.sh](#restartsh)
+- [uninstall.sh](#uninstallsh)
+  - [Uninstall usage](#uninstall-usage)
+  - [What is removed](#what-is-removed)
+  - [Uninstall examples](#uninstall-examples)
 - [status.sh](#statussh)
 - [logs.sh](#logssh)
 - [dev.sh (project root)](#devsh-project-root)
-- [In-Container Bootstrap Scripts](#in-container-bootstrap-scripts)
+- [In-Container Scripts](#in-container-scripts)
 - [Common Workflows](#common-workflows)
 - [Troubleshooting](#troubleshooting)
 - [License](#license)
@@ -35,13 +44,16 @@ All scripts run on the **host machine** — not inside containers. They are self
 
 | Script | One-liner |
 |---|---|
-| [`install.sh`](#installsh) | First-time setup: register quadlets, build image, start all services |
-| [`uninstall.sh`](#uninstallsh) | Teardown with 5 selectable levels |
-| [`start.sh`](#startsh) | Start all services (no image rebuild) |
-| [`stop.sh`](#stopsh) | Gracefully stop all services |
+| [`common.sh`](#commonsh) | Shared names and helpers, sourced by the other scripts |
+| [`install.sh`](#installsh) | Check prerequisites, create `.env`, build image, install all Quadlet units, `daemon-reload` (does not start) |
+| [`build.sh`](#buildsh) | Build or rebuild the dev image |
+| [`start.sh`](#startsh) | Start all services in order and print the URLs |
+| [`stop.sh`](#stopsh) | Stop all services in reverse order |
+| [`restart.sh`](#restartsh) | Stop, then start |
+| [`uninstall.sh`](#uninstallsh) | Remove everything created; keeps volumes and units unless `--purge` / `--remove-quadlets` |
 | [`status.sh`](#statussh) | Live dashboard: services, containers, volumes, images, endpoints |
 | [`logs.sh`](#logssh) | View journalctl + podman logs per service or all |
-| [`../dev.sh`](#devsh-project-root) | Rebuild image + restart (after source changes) |
+| [`../dev.sh`](#devsh-project-root) | Stop, install, start (after source changes) |
 
 [↑ Back to TOC](#table-of-contents)
 
@@ -51,8 +63,17 @@ All scripts run on the **host machine** — not inside containers. They are self
 
 - **Podman** (rootless) configured for the current user
 - **systemd --user** session active; linger enabled: `loginctl enable-linger $USER`
-- **`.env` file** present at repo root — copy from `.env.example` and set all secrets before running `install.sh`
-- No Docker, no `sudo` — all operations are rootless by design
+- No Docker, no `sudo`: all operations are rootless by design
+
+`.env` is created by `install.sh` from `.env.example` when missing.
+
+[↑ Back to TOC](#table-of-contents)
+
+---
+
+## `common.sh`
+
+Sourced by every host script; not run directly. It defines the shared names (project name `application-ola-sla`, pod, image `localhost/application-ola-sla-dev:latest`, base images, ports `10200` / `10201` / `10205`, service start order, containers, volumes), the label put on everything the repo creates, and helper functions (prerequisite checks, URL printing, unit installation, image build). It also `cd`s to the repo root.
 
 [↑ Back to TOC](#table-of-contents)
 
@@ -60,171 +81,37 @@ All scripts run on the **host machine** — not inside containers. They are self
 
 ## `install.sh`
 
-First-time setup. Registers the Quadlet unit files, builds the dev image, and starts all services in the correct order.
+Prepares the stack. It does **not** start any service. Safe to re-run.
 
-### Usage
+### Install usage
 
 ```bash
-scripts/install.sh
+scripts/install.sh [-h|--help]
 ```
 
-No flags. Run once per environment setup.
-
-### What it does
+### Install steps
 
 | Step | Action |
 |---|---|
-| **Guard 1** | Fails if `.env` is missing at repo root — prints copy instructions |
-| **Guard 2** | Fails if a stale host-level env file exists at `~/.config/containers/systemd/application-ola-sla.env` — prints removal command |
-| **Guard 3** | Fails if Quadlet files are already present in `~/.config/containers/systemd/` — prints reinstall instructions |
-| **Copy quadlets** | Templates all `.quadlet/application-ola-sla-*` files into `~/.config/containers/systemd/`, substituting the `__PROJECT_ROOT__` placeholder with the repo's absolute path (so `EnvironmentFile=` always points at the repo-local `.env`, wherever the repo lives) |
-| **Build image** | `podman build` — builds `localhost/application-ola-sla-dev:latest` from `Containerfile.dev` |
-| **Daemon reload** | `systemctl --user daemon-reload` — registers the new unit files |
-| **Start: pod** | `application-ola-sla-pod-pod.service` |
-| **Start: db** | `application-ola-sla-db.service` |
-| **Start: phpMyAdmin** | `application-ola-sla-phpmyadmin.service` |
-| **Start: toolbox** | `application-ola-sla-dev.service` |
-| **Wait** | Polls `podman exec application-ola-sla-dev true` up to 30 seconds |
-| **Workspace sync** | Runs `sync-workspace.sh true && bun install` inside the toolbox container |
-| **Start: api-dev** | `application-ola-sla-api-dev.service` |
-| **Start: web-dev** | `application-ola-sla-web-dev.service` |
-| **Output** | Prints all service URLs |
+| **Prerequisites** | Rootless podman and a systemd user session are required |
+| **`.env`** | If missing, created from `.env.example` (mode 600), each `change_me_*` placeholder replaced by a random secret. The initial admin password is `ADMIN_PASSWORD` in `.env` |
+| **Stale file** | Removes a legacy `~/.config/containers/systemd/application-ola-sla.env` if present |
+| **Stop + build** | Stops a running stack, builds `localhost/application-ola-sla-dev:latest` from `Containerfile`, resets the disposable workspace volume (the database volume is never touched) |
+| **Install units** | Copies **all** units from `quadlet/` to `~/.config/containers/systemd/`, substituting `__PROJECT_ROOT__` with the repo's absolute path |
+| **Daemon reload** | `systemctl --user daemon-reload` |
 
-### Exit codes
-
-| Code | Reason |
-|---|---|
-| `0` | Success |
-| `1` | Any guard failure, build failure, or toolbox startup timeout |
-
-### Already installed?
-
-If Quadlet files already exist, `install.sh` exits with a message. To reinstall cleanly:
-
-```bash
-scripts/uninstall.sh --containers
-scripts/install.sh
-```
-
-To rebuild after source changes without reinstalling, use `./dev.sh` instead.
+Next step: `scripts/start.sh`.
 
 [↑ Back to TOC](#table-of-contents)
 
 ---
 
-## `uninstall.sh`
+## `build.sh`
 
-Teardown with five selectable levels. Each level includes all levels above it. Designed for everything from a quick pause to a full scorched-earth reset.
-
-### Usage
+Builds or rebuilds `localhost/application-ola-sla-dev:latest` from `Containerfile` (pinned `ubi10/ubi-minimal:10.3`, Bun 1.3.14, non-root user `app` uid 1000; `bun.lock` is committed). Running containers keep the old image until restarted with `scripts/restart.sh`.
 
 ```bash
-scripts/uninstall.sh [LEVEL] [--force|-f]
-```
-
-### Teardown levels
-
-| Flag | Short | Description |
-|---|---|---|
-| `--stop` | `-s` | Stop all systemd services. Everything else preserved. |
-| `--containers` | `-c` | Above + remove all containers and pod + remove Quadlet unit files from systemd dir + `daemon-reload` |
-| `--volumes` | `-v` | Above + delete named volumes. **Destroys all database data. Prompts for confirmation.** |
-| `--images` | `-i` | Above + remove the local dev image (`localhost/application-ola-sla-dev:latest`) |
-| `--all` | `-a` | All of the above. Full scorched-earth teardown. |
-
-### Options
-
-| Flag | Short | Description |
-|---|---|---|
-| `--force` | `-f` | Skip all confirmation prompts. Safe for CI/scripting. |
-| `--help` | `-h` | Print usage and exit |
-
-### Cumulative action matrix
-
-| Action | `--stop` | `--containers` | `--volumes` | `--images` | `--all` |
-|---|:---:|:---:|:---:|:---:|:---:|
-| Stop systemd services | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Remove containers | | ✓ | ✓ | ✓ | ✓ |
-| Remove pod | | ✓ | ✓ | ✓ | ✓ |
-| Remove Quadlet unit files | | ✓ | ✓ | ✓ | ✓ |
-| `systemctl --user daemon-reload` | | ✓ | ✓ | ✓ | ✓ |
-| Delete named volumes ⚠ | | | ✓ | ✓ | ✓ |
-| Remove local dev image | | | | ✓ | ✓ |
-
-### Resources managed
-
-**Services stopped** (reverse dependency order):
-
-```
-application-ola-sla-web-dev.service
-application-ola-sla-api-dev.service
-application-ola-sla-dev.service
-application-ola-sla-phpmyadmin.service
-application-ola-sla-db.service
-application-ola-sla-pod-pod.service
-```
-
-**Containers removed** (`--containers`+):
-
-```
-application-ola-sla-web-dev
-application-ola-sla-api-dev
-application-ola-sla-dev
-application-ola-sla-phpmyadmin
-application-ola-sla-db
-```
-
-**Pod removed** (`--containers`+):
-
-```
-application-ola-sla-pod
-```
-
-**Quadlet unit files removed** from `~/.config/containers/systemd/` (`--containers`+):
-
-```
-application-ola-sla-api-dev.container
-application-ola-sla-db.container
-application-ola-sla-db.volume
-application-ola-sla-dev.container
-application-ola-sla-dev.volume
-application-ola-sla-phpmyadmin.container
-application-ola-sla-pod.pod
-application-ola-sla-web-dev.container
-```
-
-**Named volumes deleted** (`--volumes`+):
-
-```
-systemd-application-ola-sla-dev    — workspace volume
-systemd-application-ola-sla-db     — database volume  ⚠ all DB data lives here
-```
-
-**Image removed** (`--images`+):
-
-```
-localhost/application-ola-sla-dev:latest    — locally built dev image
-```
-
-> Pulled images (`docker.io/library/mariadb:11.4`, `docker.io/phpmyadmin:5-apache`) are **not touched** at any level.
-
-### Examples
-
-```bash
-# Pause for the night — fastest, everything preserved
-scripts/uninstall.sh --stop
-
-# Clean slate to reinstall (keeps DB data and image)
-scripts/uninstall.sh --containers
-
-# Wipe the database and reinstall fresh (keeps image cache)
-scripts/uninstall.sh --volumes
-
-# Remove everything including the built image (forces full rebuild on next install)
-scripts/uninstall.sh --images
-
-# Total reset — no prompts (useful for CI or provisioning scripts)
-scripts/uninstall.sh --all --force
+scripts/build.sh [-h|--help]
 ```
 
 [↑ Back to TOC](#table-of-contents)
@@ -233,31 +120,21 @@ scripts/uninstall.sh --all --force
 
 ## `start.sh`
 
-Starts all services in dependency order. Does **not** rebuild the image. Use `./dev.sh` if you need a rebuild.
-
-### Usage
+Starts the services in dependency order and prints the URLs. Does not build.
 
 ```bash
-scripts/start.sh
+scripts/start.sh [-h|--help]
 ```
 
-### What it does
+Order: pod, MariaDB, phpMyAdmin, toolbox, API, web. It fails with a hint if the units are not installed (run `scripts/install.sh`). All units have healthchecks.
 
-1. **Guards:** checks that Quadlet unit files exist in `~/.config/containers/systemd/` — exits with a clear message if not found (run `scripts/install.sh` first)
-2. Starts services in order: **pod → db → phpMyAdmin → toolbox**
-3. **Waits** up to 30 seconds for the toolbox container (`application-ola-sla-dev`) to become ready — exits with an error and a diagnostic command if the timeout is reached
-4. Starts: **api-dev → web-dev**
-5. Prints all service URLs
-
-### When to use
-
-| Situation | Command |
+| Service | URL |
 |---|---|
-| After `scripts/stop.sh` | `scripts/start.sh` |
-| After machine restart (linger enabled) | `scripts/start.sh` |
-| After `scripts/uninstall.sh --stop` | `scripts/start.sh` |
-| After source changes | `./dev.sh` (not this script) |
-| First-time setup | `scripts/install.sh` (not this script) |
+| Web UI | http://127.0.0.1:10200 |
+| API (docs at `/docs`) | http://127.0.0.1:10201 |
+| phpMyAdmin | http://127.0.0.1:10205 |
+
+MariaDB is never published.
 
 [↑ Back to TOC](#table-of-contents)
 
@@ -265,21 +142,87 @@ scripts/start.sh
 
 ## `stop.sh`
 
-Gracefully stops all services in reverse dependency order (applications first, infrastructure last).
-
-### Usage
+Stops all services in reverse dependency order (applications first, infrastructure last). Services that are already stopped or missing are skipped; data volumes are kept.
 
 ```bash
-scripts/stop.sh
+scripts/stop.sh [-h|--help]
 ```
 
 ### Stop order
 
-```
-web-dev → api-dev → dev (toolbox) → phpmyadmin → db → pod
+```mermaid
+flowchart LR
+    A[web-dev] --> B[api-dev] --> C["dev (toolbox)"] --> D[phpmyadmin] --> E[db] --> F[pod]
 ```
 
-All stops use `|| true` — the script never fails on services that are already stopped or not found. Safe to run at any time.
+[↑ Back to TOC](#table-of-contents)
+
+---
+
+## `restart.sh`
+
+Runs `scripts/stop.sh`, then `scripts/start.sh`.
+
+```bash
+scripts/restart.sh [-h|--help]
+```
+
+[↑ Back to TOC](#table-of-contents)
+
+---
+
+## `uninstall.sh`
+
+Removes what the repo created. Volumes and Quadlet units are **kept by default**, and the script says what it kept.
+
+### Uninstall usage
+
+```bash
+scripts/uninstall.sh [--purge] [--remove-quadlets] [--force|-f] [-h|--help]
+```
+
+| Flag | Description |
+|---|---|
+| `--purge` | Also remove the named volumes. **Destroys all database data.** Prompts for confirmation unless `-f` / `--force` |
+| `--remove-quadlets` | Also remove the repo's units from `~/.config/containers/systemd/` and run `daemon-reload` |
+| `--force`, `-f` | Skip the `--purge` confirmation prompt |
+| `--volumes`, `-v` | Deprecated alias for `--purge` |
+| `--help`, `-h` | Print usage and exit |
+
+The old `--stop`, `--containers`, `--images` and `--all` flags no longer exist. `--purge --remove-quadlets` leaves nothing from the repo on the host (except the checkout).
+
+### What is removed
+
+By default:
+
+- Stopped services, plus failed units (`systemctl --user reset-failed`)
+- Containers and the pod (including its infra container)
+- Built images (`localhost/application-ola-sla-dev:latest`), labelled dangling layers and build cache
+- Pulled base images (`ubi10/ubi-minimal:10.3`, `mariadb:11.4`, `phpmyadmin:5.2.3-apache`), unless another container still uses them (reported as skipped)
+- Networks and Podman secrets created by the repo
+- Stale files under `$HOME`
+
+Kept unless a flag is given:
+
+| Item | Removed by |
+|---|---|
+| Volumes `systemd-application-ola-sla-dev` (workspace) and `systemd-application-ola-sla-db` (database) | `--purge` |
+| Quadlet units in `~/.config/containers/systemd/` | `--remove-quadlets` |
+
+At the end it checks for leftovers (containers, pods, images, networks, secrets, volumes and units filtered to the repo's names) and **exits non-zero** if anything remains.
+
+### Uninstall examples
+
+```bash
+# Remove runtime pieces, keep volumes and units
+scripts/uninstall.sh
+
+# Also wipe the database (prompts)
+scripts/uninstall.sh --purge
+
+# Leave the host as if the repo had never been installed, no prompts
+scripts/uninstall.sh --purge --remove-quadlets --force
+```
 
 [↑ Back to TOC](#table-of-contents)
 
@@ -289,29 +232,11 @@ All stops use `|| true` — the script never fails on services that are already 
 
 Prints a coloured status dashboard covering all project resources.
 
-### Usage
-
 ```bash
 scripts/status.sh
 ```
 
-### Output sections
-
-**Services** — each systemd unit with colour-coded status:
-
-| Colour | Meaning |
-|---|---|
-| 🟢 Green | `active` — running normally |
-| 🟡 Yellow | `activating`, `deactivating`, or `inactive` |
-| 🔴 Red | `failed` |
-
-**Containers** — `podman ps -a` filtered to `application-ola-sla-*`, coloured by state (Up = green, Exited/Dead = red)
-
-**Volumes** — all `application-ola-sla-*` named volumes with disk usage
-
-**Images** — `localhost/application-ola-sla-dev` with tag, size, and age
-
-**Endpoints** — only shown when the pod service is active:
+It shows each systemd unit (green `active`, yellow `activating` / `deactivating` / `inactive`, red `failed`), the `application-ola-sla-*` containers, named volumes with disk usage, the `localhost/application-ola-sla-dev` image, and, while the pod service is active, the endpoints:
 
 ```
 Web UI      http://127.0.0.1:10200
@@ -327,65 +252,34 @@ phpMyAdmin  http://127.0.0.1:10205
 
 ## `logs.sh`
 
-Displays logs from both `journalctl` (systemd journal) and `podman logs` (container stdout/stderr) for one service or all services.
-
-### Usage
+Displays logs from `journalctl` (systemd journal) and `podman logs` (container output) for one service or all.
 
 ```bash
 scripts/logs.sh [service] [--follow|-f] [--lines|-n N]
 ```
 
-### Service name map
-
 | Short name | systemd unit | Container name |
 |---|---|---|
-| `pod` | `application-ola-sla-pod-pod.service` | *(pod unit — journal only)* |
+| `pod` | `application-ola-sla-pod-pod.service` | *(pod unit, journal only)* |
 | `db` | `application-ola-sla-db.service` | `application-ola-sla-db` |
 | `pma` | `application-ola-sla-phpmyadmin.service` | `application-ola-sla-phpmyadmin` |
 | `dev` | `application-ola-sla-dev.service` | `application-ola-sla-dev` |
 | `api` | `application-ola-sla-api-dev.service` | `application-ola-sla-api-dev` |
 | `web` | `application-ola-sla-web-dev.service` | `application-ola-sla-web-dev` |
 
-### Flags
-
 | Flag | Short | Default | Description |
 |---|---|---|---|
 | `--follow` | `-f` | off | Tail/follow output live |
-| `--lines N` | `-n N` | `50` | Number of historical lines to show |
-| `--help` | `-h` | — | Print usage and exit |
+| `--lines N` | `-n N` | `50` | Number of historical lines |
+| `--help` | `-h` | | Print usage and exit |
 
-### Behaviour
-
-**Single service** (e.g. `scripts/logs.sh api`):
-1. Prints `journalctl` output for the systemd unit
-2. Prints `podman logs` output for the container (separated by a visual header)
-3. With `-f`: both sources follow live
-
-**All services** (no service argument):
-1. `journalctl` interleaves all 6 units natively — timestamps are correctly ordered
-2. Individual `podman logs` output per container follows (without `-f`)
-3. With `-f`: journalctl follows all units; podman logs are shown without follow (use a specific service name for live container following)
-
-### Examples
+With no service, journalctl interleaves all units, then each container's `podman logs` follow (not followed live; name a service for that).
 
 ```bash
-# Last 50 lines from every service (journal + podman logs)
-scripts/logs.sh
-
-# Follow the API live
-scripts/logs.sh api -f
-
-# Last 200 lines from the database
-scripts/logs.sh db -n 200
-
-# phpMyAdmin logs, last 50 lines
-scripts/logs.sh pma
-
-# Follow the web dev server, show 20 lines of history
-scripts/logs.sh web -f -n 20
-
-# Toolbox container logs (useful for bun install / sync issues)
-scripts/logs.sh dev -n 100
+scripts/logs.sh                 # last 50 lines from every service
+scripts/logs.sh api -f          # follow the API
+scripts/logs.sh db -n 200       # last 200 lines from the database
+scripts/logs.sh dev -n 100      # toolbox (bun install / sync issues)
 ```
 
 [↑ Back to TOC](#table-of-contents)
@@ -394,31 +288,26 @@ scripts/logs.sh dev -n 100
 
 ## `dev.sh` (project root)
 
-Not in this directory — lives at the **repo root** as `./dev.sh`.
+Lives at the **repo root** as `./dev.sh`. A thin wrapper equivalent to:
 
-This is the mandatory rebuild script. Run it after **any source code change**. It:
+```bash
+scripts/stop.sh && scripts/install.sh && scripts/start.sh
+```
 
-1. Re-templates the Quadlet files into `~/.config/containers/systemd/` (substituting `__PROJECT_ROOT__` with the repo's absolute path)
-2. Stops all services
-3. Removes containers and the workspace volume (the DB volume is preserved)
-4. Rebuilds `localhost/application-ola-sla-dev:latest` from `Containerfile.dev`
-5. `daemon-reload`, starts everything from scratch
-6. Syncs the workspace and runs `bun install` inside the toolbox
-7. Starts api-dev and web-dev
-
-> Do **not** use `scripts/start.sh` as a substitute after source changes — it does not rebuild the image.
+Run it after any source code change: the image is rebuilt, the units reinstalled, and the toolbox re-syncs the workspace from the image on start. `scripts/start.sh` alone does not rebuild.
 
 [↑ Back to TOC](#table-of-contents)
 
 ---
 
-## In-Container Bootstrap Scripts
+## In-Container Scripts
 
-These three scripts live in the same directory but are **baked into the container image** at build time and run **inside containers** — not on the host. They are not for direct invocation.
+These scripts live in this directory but are **baked into the container image** and run **inside containers**, not on the host. Do not invoke them directly.
 
 | Script | Runs in container | Purpose |
 |---|---|---|
-| `sync-workspace.sh` | `application-ola-sla-dev` | Syncs source from the bootstrap snapshot into the workspace volume |
+| `start-dev.sh` | `application-ola-sla-dev` | Entrypoint: syncs the workspace, runs `bun install`, writes `/workspace/.ready`, then idles |
+| `sync-workspace.sh` | `application-ola-sla-dev` | Syncs source from the image snapshot into the workspace volume |
 | `start-api.sh` | `application-ola-sla-api-dev` | Starts the Elysia API server with `bun --watch` |
 | `start-web.sh` | `application-ola-sla-web-dev` | Starts the Vite web dev server |
 
@@ -428,45 +317,27 @@ These three scripts live in the same directory but are **baked into the containe
 
 ## Common Workflows
 
-### First-time install
-
 ```bash
-cp .env.example .env
-nano .env                    # set all change_me_* values
+# First-time install and start
 scripts/install.sh
-```
+scripts/start.sh
 
-### Daily cycle
+# Daily cycle
+scripts/start.sh
+scripts/stop.sh
 
-```bash
-scripts/start.sh             # morning — start without rebuild
-# ... develop ...
-scripts/stop.sh              # evening — graceful stop
-```
+# After editing source code
+./dev.sh
 
-### After editing source code
+# Restart without rebuilding
+scripts/restart.sh
 
-```bash
-./dev.sh                     # rebuilds image + restarts everything
-```
-
-### Full reset — keep database
-
-Reinstall the stack without touching DB data or the image cache.
-
-```bash
-scripts/uninstall.sh --containers
+# Reinstall keeping the database
+scripts/uninstall.sh
 scripts/install.sh
-```
 
-### Nuclear reset — wipe everything
-
-Destroys all containers, volumes (including DB), and the built image. Starts completely fresh.
-
-```bash
-scripts/uninstall.sh --all --force
-cp .env.example .env
-nano .env                    # reconfigure secrets
+# Full reset: wipe everything including the database
+scripts/uninstall.sh --purge --remove-quadlets --force
 scripts/install.sh
 ```
 
@@ -476,76 +347,25 @@ scripts/install.sh
 
 ## Troubleshooting
 
-### `ERROR: Missing repo-local .env`
+**`Quadlet units not installed`** (from `start.sh`): run `scripts/install.sh`.
 
-The `.env` file does not exist at the repo root.
-
-```bash
-cp .env.example .env
-nano .env    # edit all change_me_* values
-```
-
----
-
-### `ERROR: Stale host env file detected`
-
-A legacy env file exists at `~/.config/containers/systemd/application-ola-sla.env`. This conflicts with the repo-local `.env` approach.
-
-```bash
-rm ~/.config/containers/systemd/application-ola-sla.env
-```
-
----
-
-### `Quadlets already installed — run uninstall first`
-
-Quadlet unit files are already present in `~/.config/containers/systemd/`. Either the stack is already installed, or a previous install left orphaned files.
-
-```bash
-scripts/uninstall.sh --containers
-scripts/install.sh
-```
-
----
-
-### `ERROR: Toolbox container did not become ready within 30s`
-
-The `application-ola-sla-dev` container started but did not become exec-able in time. Check its journal for the root cause:
+**Toolbox container not ready**: inspect the journal and logs.
 
 ```bash
 journalctl --user -u application-ola-sla-dev.service -n 50
 podman logs application-ola-sla-dev
 ```
 
-Common causes: image build issue, volume mount error, or systemd ordering race. Running `./dev.sh` often resolves transient cases.
-
----
-
-### `ERROR: Quadlet files not found` (from `start.sh`)
-
-The stack has not been installed yet, or was uninstalled at `--containers` level or above.
+**Database password changes not taking effect**: MariaDB initialises users only on the first start with an empty volume. To apply new credentials, wipe the volume and reinstall:
 
 ```bash
+scripts/uninstall.sh --purge          # destroys all data, prompts
+# edit .env (or delete it so install.sh regenerates secrets)
 scripts/install.sh
+scripts/start.sh
 ```
 
----
-
-### Database password changes not taking effect
-
-MariaDB initialises the database (creates users, sets passwords) only on the **first start** with an empty volume. If you change `DB_PASSWORD` / `MARIADB_PASSWORD` in `.env` after the volume already exists, the change has no effect.
-
-To apply new credentials, the volume must be wiped and the DB re-initialised:
-
-```bash
-scripts/uninstall.sh --volumes    # ⚠ destroys all data — confirm prompt
-nano .env                          # update passwords
-scripts/install.sh                 # fresh DB initialisation with new credentials
-```
-
----
-
-### Checking raw systemd unit status
+**Raw unit status**:
 
 ```bash
 systemctl --user status application-ola-sla-pod-pod.service
@@ -560,10 +380,12 @@ systemctl --user status application-ola-sla-web-dev.service
 
 ## License
 
-[![License: CC BY-NC-SA 4.0](https://img.shields.io/badge/License-CC%20BY--NC--SA%204.0-lightgrey.svg)](../LICENSE.md)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](../LICENSE)
 
-This project is licensed under the [Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International License](../LICENSE.md).
-
-> © 2026 Agreement Management Repository contributors. You may share and adapt this work for non-commercial purposes, provided you give appropriate credit and distribute your contributions under the same license.
+Copyright (C) 2026 UncleJS. This program is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
 
 [↑ Back to TOC](#table-of-contents)
+
+---
+
+© 2026 UncleJS — Licensed under [AGPL-3.0-or-later](https://www.gnu.org/licenses/agpl-3.0.txt)

@@ -1,106 +1,52 @@
 #!/usr/bin/env bash
-# install.sh — First-time setup: register quadlets, build image, start all services.
-# Run from anywhere; paths are resolved relative to this script's location.
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 UncleJS
+# install.sh — Check prerequisites, ensure .env, build images, install Quadlet units, daemon-reload.
+# Idempotent: safe to re-run. Does not start the services (use scripts/start.sh).
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
-PROJECT_NAME="application-ola-sla"
-PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SYSTEMD_DIR="${HOME}/.config/containers/systemd"
-STALE_ENV="${SYSTEMD_DIR}/${PROJECT_NAME}.env"
-LOCAL_IMAGE="localhost/${PROJECT_NAME}-dev:latest"
+usage() {
+  cat <<USAGE
+Usage: scripts/install.sh [-h|--help]
 
-# ── Colours ───────────────────────────────────────────────────────────────────
-RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
-CYAN='\033[0;36m'; BOLD='\033[1m'; RESET='\033[0m'
+  1. Checks rootless podman and the systemd user session
+  2. Creates .env from .env.example if missing, with random secrets
+  3. Builds the image (${LOCAL_IMAGE})
+  4. Copies quadlet/* to ${SYSTEMD_DIR} (templating __PROJECT_ROOT__)
+  5. Runs systemctl --user daemon-reload
+USAGE
+}
+handle_help usage "$@"; require_no_args "$@"
 
-info()    { echo -e "${CYAN}[install]${RESET} $*"; }
-success() { echo -e "${GREEN}[install]${RESET} $*"; }
-warn()    { echo -e "${YELLOW}[install]${RESET} $*"; }
-die()     { echo -e "${RED}[install] ERROR:${RESET} $*" >&2; exit 1; }
+echo -e "\n${BOLD}=== Install: ${PROJECT_NAME} ===${RESET}\n"
+check_prereqs
 
-echo ""
-echo -e "${BOLD}=== Install: ${PROJECT_NAME} ===${RESET}"
-echo ""
-
-# ── Guards ────────────────────────────────────────────────────────────────────
-[[ -f "${PROJECT_ROOT}/.env" ]] \
-  || die "Missing repo-local .env\n  Fix: cp ${PROJECT_ROOT}/.env.example ${PROJECT_ROOT}/.env"
-
-[[ -f "${STALE_ENV}" ]] \
-  && die "Stale host env file detected: ${STALE_ENV}\n  Remove it: rm \"${STALE_ENV}\""
-
-# Check if quadlets are already installed
-ALREADY_INSTALLED=false
-if ls "${SYSTEMD_DIR}"/application-ola-sla-*.container >/dev/null 2>&1 \
-   || ls "${SYSTEMD_DIR}"/application-ola-sla-*.pod >/dev/null 2>&1; then
-  ALREADY_INSTALLED=true
+if [[ ! -f "${ENV_FILE}" ]]; then
+  [[ -f "${ENV_EXAMPLE}" ]] || die "Missing .env and .env.example"
+  cp "${ENV_EXAMPLE}" "${ENV_FILE}"
+  chmod 600 "${ENV_FILE}"
+  # Replace each distinct change_me_* placeholder with its own random value.
+  # Identical placeholders (e.g. DB_PASSWORD / MARIADB_PASSWORD) get the same value.
+  for placeholder in $(grep -o 'change_me_[A-Za-z0-9_]*' "${ENV_FILE}" | sort -u); do
+    secret="$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-44)a1"
+    sed -i "s/${placeholder}/${secret}/g" "${ENV_FILE}"
+  done
+  warn "Created .env from .env.example with random secrets. The initial admin password is ADMIN_PASSWORD in .env."
 fi
 
-if $ALREADY_INSTALLED; then
-  warn "Quadlets already present in ${SYSTEMD_DIR}."
-  warn "To reinstall cleanly: scripts/uninstall.sh --containers && scripts/install.sh"
-  warn "To rebuild without reinstalling: ./dev.sh"
-  exit 1
+if [[ -f "${STALE_ENV}" ]]; then
+  warn "Stale host env file found: ${STALE_ENV} (removing)"
+  rm -f "${STALE_ENV}"
 fi
 
-# ── Copy quadlets ─────────────────────────────────────────────────────────────
-info "Copying quadlet files → ${SYSTEMD_DIR}/"
-mkdir -p "${SYSTEMD_DIR}"
-# Template the repo location into the quadlets so the project works from any path.
-for unit in "${PROJECT_ROOT}/.quadlet"/application-ola-sla-*; do
-  sed "s|__PROJECT_ROOT__|${PROJECT_ROOT}|g" "${unit}" > "${SYSTEMD_DIR}/$(basename "${unit}")"
-done
+# Stop a running stack so the workspace volume can be reset for the new image.
+for svc in "${SERVICES_STOP[@]}"; do systemctl --user stop "${svc}" >/dev/null 2>&1 || true; done
+build_image
+reset_workspace_volume
 
-# ── Build dev image ───────────────────────────────────────────────────────────
-info "Building dev image: ${LOCAL_IMAGE} ..."
-podman build -f "${PROJECT_ROOT}/Containerfile.dev" -t "${LOCAL_IMAGE}" "${PROJECT_ROOT}"
-
-# ── Systemd daemon reload ─────────────────────────────────────────────────────
-info "Reloading systemd user daemon ..."
+info "Installing Quadlet units -> ${SYSTEMD_DIR}/"
+install_units
 systemctl --user daemon-reload
 
-# ── Start services in dependency order ───────────────────────────────────────
-info "Starting pod ..."
-systemctl --user start "${PROJECT_NAME}-pod-pod.service"
-
-info "Starting database ..."
-systemctl --user start "${PROJECT_NAME}-db.service"
-
-info "Starting phpMyAdmin ..."
-systemctl --user start "${PROJECT_NAME}-phpmyadmin.service"
-
-info "Starting toolbox container ..."
-systemctl --user start "${PROJECT_NAME}-dev.service"
-
-info "Waiting for toolbox container to become ready (up to 30s) ..."
-for i in $(seq 1 30); do
-  if podman exec "${PROJECT_NAME}-dev" true >/dev/null 2>&1; then
-    info "  toolbox ready (${i}s)"
-    break
-  fi
-  [[ $i -eq 30 ]] && die "Toolbox container did not become ready within 30s.\n  Check: journalctl --user -u ${PROJECT_NAME}-dev.service"
-  sleep 1
-done
-
-info "Syncing workspace and installing dependencies ..."
-podman exec "${PROJECT_NAME}-dev" bash -lc \
-  '/opt/bootstrap/workspace/scripts/sync-workspace.sh true && cd /workspace && bun install'
-
-info "Starting API dev server ..."
-systemctl --user start "${PROJECT_NAME}-api-dev.service"
-
-info "Starting Web dev server ..."
-systemctl --user start "${PROJECT_NAME}-web-dev.service"
-
-# ── Done ──────────────────────────────────────────────────────────────────────
-echo ""
-success "Installation complete!"
-echo ""
-echo -e "  ${BOLD}Web UI:${RESET}     http://127.0.0.1:10200"
-echo -e "  ${BOLD}API:${RESET}        http://127.0.0.1:10201"
-echo -e "  ${BOLD}Swagger:${RESET}    http://127.0.0.1:10201/docs"
-echo -e "  ${BOLD}phpMyAdmin:${RESET} http://127.0.0.1:10205"
-echo ""
-echo -e "  Rebuild anytime with: ${BOLD}./dev.sh${RESET}"
-echo -e "  Teardown:             ${BOLD}scripts/uninstall.sh --help${RESET}"
-echo ""
+success "Installed. Next: scripts/start.sh"

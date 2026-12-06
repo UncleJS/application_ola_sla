@@ -40,7 +40,7 @@ Never touch prod unless the user explicitly asks.
 ## Run commands inside containers
 
 ```bash
-podman exec -it application-ola-sla-dev bun test
+podman exec -it application-ola-sla-dev bun run test
 podman exec -it application-ola-sla-dev bun run typecheck
 podman exec -it application-ola-sla-api-dev bun run --cwd /workspace/apps/api dev
 podman exec -it application-ola-sla-web-dev bun run --cwd /workspace/apps/web dev --host 0.0.0.0 --port 10200
@@ -56,4 +56,4 @@ podman exec -it application-ola-sla-web-dev bun run --cwd /workspace/apps/web de
 - **Spec-first:** every route change must be mirrored in `apps/api/openapi.yaml`.
 - **Validation:** varchar-backed request fields carry `maxLength` matching the column — keep new fields consistent so overflows 422 instead of 500.
 - **UI:** all text uses `text-foreground` — never `text-gray-*`, `text-zinc-*`, `text-slate-*`, or `text-muted-foreground`.
-- **Quadlets:** `.quadlet/` files use the `__PROJECT_ROOT__` placeholder; `dev.sh` / `scripts/install.sh` template it at copy time. Never hardcode a repo path in a unit file.
+- **Quadlets:** `quadlet/` files use the `__PROJECT_ROOT__` placeholder; `scripts/install.sh` (and `dev.sh`, which calls it) template it at copy time. Never hardcode a repo path in a unit file.

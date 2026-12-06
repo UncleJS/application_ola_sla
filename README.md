@@ -1,6 +1,6 @@
 # Agreement Management Repository
 
-[![License: CC BY-NC-SA 4.0](https://img.shields.io/badge/License-CC%20BY--NC--SA%204.0-lightgrey.svg)](LICENSE.md)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 [![Bun](https://img.shields.io/badge/runtime-Bun-f9f1e1?logo=bun&logoColor=black)](https://bun.sh)
 [![Elysia](https://img.shields.io/badge/API-Elysia%201.2-8b5cf6?logo=elysia)](https://elysiajs.com)
 [![React](https://img.shields.io/badge/UI-React%2019-61dafb?logo=react&logoColor=black)](https://react.dev)
@@ -16,13 +16,24 @@ Platform for governing SLA and OLA documents — versioning, approvals, RACI ass
 ## Table of Contents
 
 - [Tech Stack](#tech-stack)
+- [Architecture](#architecture)
 - [Monorepo Layout](#monorepo-layout)
 - [Prerequisites](#prerequisites)
 - [Quick Start](#quick-start)
 - [Service Endpoints](#service-endpoints)
 - [Environment Configuration](#environment-configuration)
+  - [App Identity](#app-identity)
+  - [Ports](#ports)
+  - [Database](#database)
+  - [Authentication](#authentication)
+  - [Admin Seed User](#admin-seed-user)
+  - [phpMyAdmin](#phpmyadmin)
+  - [Web App](#web-app)
 - [Day-to-Day Development](#day-to-day-development)
+- [Security Model](#security-model)
 - [API Domains](#api-domains)
+  - [Data Conventions](#data-conventions)
+- [Web UI](#web-ui)
 - [Workspace Commands](#workspace-commands)
 - [Scripts Reference](#scripts-reference)
 - [License](#license)
@@ -51,25 +62,58 @@ Platform for governing SLA and OLA documents — versioning, approvals, RACI ass
 
 ---
 
+## Architecture
+
+All containers run in one rootless Podman pod managed by systemd Quadlet. Only the web, API and phpMyAdmin ports are published; MariaDB is reachable only inside the pod on `127.0.0.1:3306`.
+
+```mermaid
+flowchart LR
+    user([Browser]) -->|10200| web
+    user -->|10201| api
+    user -->|10205| pma
+    subgraph pod["Pod: application-ola-sla-pod"]
+        web["web-dev (Vite)"]
+        api["api-dev (Elysia)"]
+        pma["phpMyAdmin"]
+        dev["dev toolbox (Bun)"]
+        db[("MariaDB 11.4<br/>not published")]
+    end
+    web -.->|HTTP| api
+    api -->|127.0.0.1:3306| db
+    pma -->|127.0.0.1:3306| db
+    wsvol[("volume: application-ola-sla-dev<br/>/workspace")]
+    dbvol[("volume: application-ola-sla-db<br/>/var/lib/mysql")]
+    dev --- wsvol
+    api --- wsvol
+    web --- wsvol
+    db --- dbvol
+```
+
+[↑ Back to TOC](#table-of-contents)
+
+---
+
 ## Monorepo Layout
 
-```
+```text
 application_ola_sla/
-├── apps/
-│   ├── api/                  — Elysia API server
-│   │   ├── openapi.yaml      — Spec-first OpenAPI 3.1 definition
-│   │   └── src/              — API source code
-│   └── web/                  — React + Vite frontend
-│       └── src/              — Web source code
-├── packages/
-│   ├── db/                   — Drizzle ORM schema (shared across apps)
-│   └── shared/               — Shared TypeScript types & utilities
-├── .quadlet/                 — Podman Quadlet unit files (pod, containers, volumes)
-├── scripts/                  — Ops scripts: install, start, stop, logs, status, uninstall
-├── Containerfile.dev         — Dev toolbox image (Bun on UBI 10 minimal)
-├── dev.sh                    — Rebuild image + restart all services (use after source changes)
-├── .env.example              — Environment variable template (copy to .env)
-└── .env                      — Local environment config (gitignored)
+  apps/
+    api/                  Elysia API server
+      openapi.yaml        Spec-first OpenAPI 3.1 definition
+      src/                API source code
+    web/                  React + Vite frontend
+      src/                Web source code
+  packages/
+    db/                   Drizzle ORM schema (shared across apps)
+    shared/               Shared TypeScript types and utilities
+  quadlet/                Podman Quadlet unit files (pod, containers, volumes)
+  scripts/                Lifecycle scripts: install, build, start, stop, restart, status, logs, uninstall
+  Containerfile       Dev toolbox image (ubi10/ubi-minimal:10.3, Bun 1.3.14, non-root user app, uid 1000)
+  bun.lock                Committed lockfile
+  dev.sh                  Thin wrapper: stop, install, start (use after source changes)
+  LICENSE                 GNU AGPL v3 text
+  .env.example            Environment variable template (copied to .env by install.sh)
+  .env                    Local environment config (gitignored)
 ```
 
 [↑ Back to TOC](#table-of-contents)
@@ -92,15 +136,15 @@ application_ola_sla/
 ## Quick Start
 
 ```bash
-# 1. Copy the environment template and configure your secrets
-cp .env.example .env
-nano .env          # update all change_me_* values before proceeding
-
-# 2. Install: register quadlets, build the dev image, and start everything
+# 1. Install: checks prerequisites, creates .env (random secrets) if missing,
+#    builds the image, installs the Quadlet units, runs daemon-reload
 scripts/install.sh
+
+# 2. Start the services and print the URLs
+scripts/start.sh
 ```
 
-That's it. All services will be running and the URLs printed on completion.
+`install.sh` is idempotent and does not start anything. If you prefer to set secrets yourself, run `cp .env.example .env` and edit it before step 1. The initial admin password is `ADMIN_PASSWORD` in `.env`.
 
 [↑ Back to TOC](#table-of-contents)
 
@@ -115,6 +159,8 @@ That's it. All services will be running and the URLs printed on completion.
 | **Swagger UI** | http://127.0.0.1:10201/docs |
 | **OpenAPI JSON** | http://127.0.0.1:10201/openapi.json |
 | **phpMyAdmin** | http://127.0.0.1:10205 |
+
+MariaDB is never published; it is reachable only inside the pod.
 
 [↑ Back to TOC](#table-of-contents)
 
@@ -160,7 +206,7 @@ All configuration lives in `.env` at the repo root (copy from `.env.example`). T
 
 | Variable | Default | Description |
 |---|---|---|
-| `JWT_SECRET` | — **(required)** | Secret key for signing JWT tokens. The API **refuses to start** if unset — there is no fallback. |
+| `JWT_SECRET` | — **(required)** | Secret key for signing JWT tokens, at least 32 bytes. The API **refuses to start** if unset or too short — there is no fallback. |
 | `JWT_EXPIRES_IN` | `8h` | Token lifetime, enforced via the JWT `exp` claim. Accepts `8h`, `30m`, `7d`, or plain seconds. Expired tokens are rejected with `401`. |
 
 > **Authorization model:** every endpoint except `/health`, `/auth/login`, `/openapi.json`, and `/docs` requires a valid bearer token. All `/master/*` **mutations** (create, update, archive, restore) additionally require an **admin** account and return `403` otherwise; reads are available to any authenticated user.
@@ -183,6 +229,12 @@ These values are used to create the initial admin account when the database is f
 | `PMA_HOST` | Database host for phpMyAdmin |
 | `PMA_PORT` | Database port for phpMyAdmin |
 
+### Web App
+
+| Variable | Default | Description |
+|---|---|---|
+| `VITE_API_URL` | `http://127.0.0.1:10201` | Optional. Base URL the web app uses to reach the API. |
+
 [↑ Back to TOC](#table-of-contents)
 
 ---
@@ -190,22 +242,22 @@ These values are used to create the initial admin account when the database is f
 ## Day-to-Day Development
 
 ```bash
-# After any source code change — rebuilds the image and restarts all services
+# After any source code change: stop, rebuild image + reinstall units, start
 ./dev.sh
 
-# Start services (without rebuilding) — e.g. after a machine restart
+# Start / stop / restart services (without rebuilding)
 scripts/start.sh
-
-# Stop all services
 scripts/stop.sh
+scripts/restart.sh
+
+# Rebuild the image only
+scripts/build.sh
 
 # Check service health, container states, volumes, and endpoints
 scripts/status.sh
 
-# Follow live logs for the API
+# Follow live logs for the API / web dev server
 scripts/logs.sh api -f
-
-# Follow live logs for the web dev server
 scripts/logs.sh web -f
 
 # View the last 100 lines from all services
@@ -213,6 +265,19 @@ scripts/logs.sh -n 100
 ```
 
 > See [`scripts/README.md`](scripts/README.md) for full documentation of all ops scripts.
+
+[↑ Back to TOC](#table-of-contents)
+
+---
+
+## Security Model
+
+- **Approvals** are possible only while a version is `UNDER_REVIEW`. Content edits void existing decisions and re-request approval. The submitter cannot approve their own version, and approver lists are de-duplicated.
+- **Per-request user check:** every request re-validates the user against the database. An archived user gets `401`, and the admin flag comes from the database, not the token.
+- **Mutations** are allowed for admins or members of the owning team.
+- **Login rate limit:** repeated login attempts return `429`.
+- **Secrets and passwords:** `JWT_SECRET` must be at least 32 bytes. Passwords need at least 12 characters, including a letter and a digit.
+- **Archive, not delete:** measures (like master data) are archived, never deleted.
 
 [↑ Back to TOC](#table-of-contents)
 
@@ -235,9 +300,20 @@ The API is defined spec-first in `apps/api/openapi.yaml` and always served at `/
 ### Data Conventions
 
 - **Archive-only lifecycle** — nothing is hard-deleted. "Delete" sets `archived_at_UTC`; `POST /master/<entity>/{id}/restore` sets it back to `NULL`. Restore returns `409` when an active record already holds the same unique code/name. `GET /master/archived` lists archived records per entity.
-- **UTC datetime columns** — every datetime column name ends in `_UTC` (`created_at_UTC`, `updated_at_UTC`, `archived_at_UTC`, `approval_date_UTC`, …). The API transports timestamps as ISO-8601 UTC (`...Z`); the UI renders them in the viewer's local time.
+- **UTC datetime columns** — every datetime column name ends in `_UTC` (`created_at_UTC`, `updated_at_UTC`, `archived_at_UTC`, `approval_date_UTC`, …). The database session runs in UTC. Date-only values are `yyyy-MM-dd`; datetimes are transported as ISO 8601 UTC (`...Z`); the UI renders them in the viewer's local time as `yyyy-MM-dd HH:mm:ss`.
 - **Uniqueness among active records** — unique constraints apply only to non-archived rows (via `*_active` generated columns), so an archived record never blocks creating a replacement.
 - **Schema migration** — `packages/db/src/migration.ts` is an idempotent statement list run once at API startup (or via `bun run db:init`). Legacy-evolution steps are guarded by column-existence probes, so re-runs are true no-ops.
+
+[↑ Back to TOC](#table-of-contents)
+
+---
+
+## Web UI
+
+- Dark theme by default, with a light toggle in the header; the choice is saved in `localStorage`.
+- Dates are shown in the viewer's local time as `yyyy-MM-dd HH:mm:ss` (date-only values as `yyyy-MM-dd`).
+- A license footer is shown on every page.
+- API documentation is served from `apps/api/openapi.yaml` at `/docs`.
 
 [↑ Back to TOC](#table-of-contents)
 
@@ -271,13 +347,18 @@ All lifecycle management is handled by scripts in the `scripts/` directory.
 
 | Script | Purpose |
 |---|---|
-| `scripts/install.sh` | First-time setup: register quadlets, build image, start everything |
-| `scripts/uninstall.sh` | Teardown with 5 selectable levels (stop → total wipe) |
-| `scripts/start.sh` | Start all services without rebuilding |
-| `scripts/stop.sh` | Gracefully stop all services |
+| `scripts/install.sh` | Check prerequisites, create `.env` if missing, build image, install all Quadlet units, `daemon-reload`. Does not start services. Idempotent. |
+| `scripts/build.sh` | Build or rebuild the dev image |
+| `scripts/start.sh` | Start all services in order and print the URLs |
+| `scripts/stop.sh` | Stop all services in reverse order |
+| `scripts/restart.sh` | `stop.sh`, then `start.sh` |
+| `scripts/uninstall.sh` | Remove everything created, keeping volumes and units unless `--purge` / `--remove-quadlets` |
 | `scripts/status.sh` | Live status dashboard (services, containers, volumes, images) |
 | `scripts/logs.sh` | View journalctl + podman logs per service or all |
-| `./dev.sh` | Rebuild image + restart (mandatory after source changes) |
+| `scripts/common.sh` | Shared names and helpers, sourced by the other scripts |
+| `./dev.sh` | Thin wrapper: stop, install, start |
+
+Every script supports `-h` / `--help`. `uninstall.sh` flags: `--purge` (also remove volumes; prompts unless `-f`/`--force`) and `--remove-quadlets` (also remove the units from `~/.config/containers/systemd/`). `--purge --remove-quadlets` leaves nothing behind.
 
 → **Full documentation:** [`scripts/README.md`](scripts/README.md)
 
@@ -287,10 +368,14 @@ All lifecycle management is handled by scripts in the `scripts/` directory.
 
 ## License
 
-[![License: CC BY-NC-SA 4.0](https://img.shields.io/badge/License-CC%20BY--NC--SA%204.0-lightgrey.svg)](LICENSE.md)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 
-This project is licensed under the [Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International License](LICENSE.md).
+Copyright (C) 2026 UncleJS. This program is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
 
-> © 2026 Agreement Management Repository contributors. You may share and adapt this work for non-commercial purposes, provided you give appropriate credit and distribute your contributions under the same license.
+See [LICENSE](LICENSE) for the full text.
 
 [↑ Back to TOC](#table-of-contents)
+
+---
+
+© 2026 UncleJS — Licensed under [AGPL-3.0-or-later](https://www.gnu.org/licenses/agpl-3.0.txt)

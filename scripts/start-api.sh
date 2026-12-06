@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 UncleJS
 set -euo pipefail
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  echo "Usage: start-api.sh  (runs INSIDE the container: waits for MariaDB on 127.0.0.1:3306, then starts the API dev server)"
+  exit 0
+fi
 
 cd /workspace
 

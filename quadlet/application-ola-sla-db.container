@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 UncleJS
+[Unit]
+Description=application-ola-sla MariaDB container
+Requires=application-ola-sla-pod-pod.service
+After=application-ola-sla-pod-pod.service
+
+[Container]
+Image=docker.io/library/mariadb:11.4
+ContainerName=application-ola-sla-db
+Pod=application-ola-sla-pod.pod
+Volume=application-ola-sla-db.volume:/var/lib/mysql:Z
+EnvironmentFile=__PROJECT_ROOT__/.env
+Environment=TZ=UTC
+# Server-wide UTC so every client (phpMyAdmin, mariadb CLI) gets UTC, not only the API pool.
+Exec=--default-time-zone=+00:00
+Label=io.application-ola-sla.project=application-ola-sla
+HealthCmd=healthcheck.sh --connect --innodb_initialized
+HealthInterval=10s
+HealthTimeout=5s
+HealthRetries=6
+HealthStartPeriod=60s
+Notify=healthy
+
+[Service]
+Restart=on-failure
+TimeoutStartSec=300
+
+[Install]
+WantedBy=default.target

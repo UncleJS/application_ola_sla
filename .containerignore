@@ -8,10 +8,15 @@ coverage
 *.log
 .env
 
-# Host-side ops scripts — not needed inside the container image
+# Host-side ops files, not needed inside the container image
+quadlet
+dev.sh
+scripts/common.sh
 scripts/install.sh
 scripts/uninstall.sh
+scripts/build.sh
 scripts/start.sh
 scripts/stop.sh
+scripts/restart.sh
 scripts/status.sh
 scripts/logs.sh
