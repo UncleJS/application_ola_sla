@@ -151,6 +151,10 @@ export const userAccount = mysqlTable('user_account', {
   internalTeamId: int('internal_team_id'),
   teamRoleId: int('team_role_id'),   // role within the team
   isAdmin: tinyint('is_admin').default(0).notNull(),
+  // Audit only: when the password last changed (UTC).
+  passwordChangedAt: datetime('password_changed_UTC', { fsp: 3 }),
+  // Bumped with every password change; a token must carry the current value.
+  tokenVersion: int('token_version').default(0).notNull(),
   archivedAt: datetime('archived_at_UTC'),
   archivedReason: varchar('archived_reason', { length: 255 }),
   createdAt: datetime('created_at_UTC').default(utcNow).notNull(),

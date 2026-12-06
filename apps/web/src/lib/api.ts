@@ -21,8 +21,11 @@ const FALLBACK_MESSAGES: Record<number, string> = {
   401: 'Your session has expired. Please sign in again.',
   403: 'You do not have permission to do that.',
   409: 'That conflicts with the current state. Reload and try again.',
+  413: 'That is too large to send. Shorten the text or document and try again.',
+  415: 'The request was sent in a format the server does not accept.',
   422: 'Some values are not valid. Check the form and try again.',
   429: 'Too many attempts. Wait a moment and try again.',
+  503: 'The service is temporarily unavailable. Try again in a moment.',
 }
 
 /** True when the error is the result of an aborted fetch (component unmounted). */
@@ -160,9 +163,9 @@ export class ApiClient {
     })
   }
 
-  /** Archived measures are left out unless `includeArchived` is set. */
+  /** Archived measures are left out unless `includeArchived` is set. The flag is always sent explicitly. */
   listMeasures(versionId: number, signal?: AbortSignal, options: { includeArchived?: boolean } = {}) {
-    const query = options.includeArchived ? '?includeArchived=true' : ''
+    const query = `?includeArchived=${options.includeArchived ? 'true' : 'false'}`
     return this.request<ListResponse<Measure>>(`/agreement-versions/${versionId}/measures${query}`, { signal })
   }
 

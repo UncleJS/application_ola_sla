@@ -2,9 +2,11 @@
 // Copyright (C) 2026 UncleJS
 
 import { HttpError } from './errors'
+import { SAFE_DECIMAL_DIGITS, isExactDecimalNumber } from './text'
 
-/** Longest value a MariaDB TEXT column can hold (bytes; enforced as characters). */
+/** Longest value a MariaDB TEXT column can hold: 65535 bytes (and so at most 65535 characters). */
 export const TEXT_MAX_LENGTH = 65535
+export const TEXT_MAX_BYTES = 65535
 
 /** Strict `yyyy-MM-dd` matcher. */
 export const ISO_DATE_PATTERN = '^\\d{4}-\\d{2}-\\d{2}$'
@@ -42,6 +44,12 @@ export function parseDecimal(
   if (text === '') return null
   if (typeof value === 'number' && !Number.isFinite(value)) {
     throw new HttpError(422, `${field} must be a finite number.`)
+  }
+  if (typeof value === 'number' && !isExactDecimalNumber(value)) {
+    throw new HttpError(
+      422,
+      `${field} has more than ${SAFE_DECIMAL_DIGITS} significant digits as a JSON number; send it as a string (e.g. "12345678901234.5678").`,
+    )
   }
   const match = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(text)
   if (!match) {
@@ -125,7 +133,8 @@ export function pickUniqueCode(base: string, used: ReadonlySet<string>): string 
  */
 export function parseIntParam(value: unknown, fallback: number, min: number, max: number, field: string): number {
   if (value === undefined || value === null || value === '') return fallback
-  const n = typeof value === 'number' ? value : Number(String(value).trim())
+  // Plain decimal digits only: Number() would also accept "0x10", "1e3", " 7" and "".
+  const n = typeof value === 'number' ? value : /^\d{1,16}$/.test(String(value)) ? Number(value) : Number.NaN
   if (!Number.isInteger(n) || n < min || n > max) {
     throw new HttpError(422, `${field} must be an integer between ${min} and ${max}.`)
   }

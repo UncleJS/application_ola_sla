@@ -141,6 +141,18 @@ describe('parseDecimal', () => {
   })
 })
 
+describe('parseDecimal: JSON number precision', () => {
+  test('accepts JSON numbers with up to 15 significant digits', () => {
+    expect(parseDecimal(12345678901.2345, 'targetValue')).toBe('12345678901.2345')
+    expect(parseDecimal(99999999999999, 'targetValue')).toBe('99999999999999')
+  })
+  test('rejects JSON numbers that may already be rounded, but accepts the same value as a string', () => {
+    expect(statusOf(() => parseDecimal(12345678901234.5678, 'targetValue'))).toBe(422)
+    expect(statusOf(() => parseDecimal(0.1 + 0.2, 'targetValue'))).toBe(422)
+    expect(parseDecimal('12345678901234.5678', 'targetValue')).toBe('12345678901234.5678')
+  })
+})
+
 describe('parseIntParam', () => {
   test('returns the fallback when absent', () => {
     expect(parseIntParam(undefined, 50, 1, 500, 'limit')).toBe(50)
@@ -155,6 +167,12 @@ describe('parseIntParam', () => {
     expect(statusOf(() => parseIntParam('abc', 50, 1, 500, 'limit'))).toBe(422)
     expect(statusOf(() => parseIntParam('0', 50, 1, 500, 'limit'))).toBe(422)
     expect(statusOf(() => parseIntParam('501', 50, 1, 500, 'limit'))).toBe(422)
+  })
+  test('accepts plain decimal digits only (no hex, exponent, sign or spaces)', () => {
+    for (const value of ['0x10', '1e3', ' 7', '7 ', '+5', '-1', '0b1', '1_000']) {
+      expect(statusOf(() => parseIntParam(value, 50, 0, 1_000_000, 'offset'))).toBe(422)
+    }
+    expect(parseIntParam('0010', 50, 0, 1_000_000, 'offset')).toBe(10)
   })
 })
 

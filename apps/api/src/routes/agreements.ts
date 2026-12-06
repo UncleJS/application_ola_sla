@@ -9,9 +9,15 @@ import { requireUser } from '../auth/guard'
 import { getLookupIds } from '../db/lookups'
 import { onDuplicate, queryRows, withTransaction } from '../db/pool'
 import { assertCanMutateAgreement, lockAgreement } from '../domain/locking'
-import { replaceVersionParties, replaceVersionRaci, replaceVersionServices } from '../domain/raci'
+import {
+  replaceVersionParties,
+  replaceVersionRaci,
+  replaceVersionServices,
+  validatePartyLinks,
+  validateRaciAssignments,
+} from '../domain/raci'
 import { getAgreementDetail } from '../domain/readModels'
-import { Name, OptId, OptStr, OptText, Pagination, RaciAssignment, VersionContentFields } from '../http/schemas'
+import { Name, OptId, OptText, Pagination, RaciAssignment, VersionContentFields } from '../http/schemas'
 import { HttpError } from '../lib/errors'
 import { assertOptionalIsoDate, nextVersionNumber, parseId, parseIntParam } from '../lib/validation'
 
@@ -59,6 +65,9 @@ export const agreementRoutes = (app: BaseApp) =>
         }
       }
       const lookups = await getLookupIds()
+      // Reject bad RACI / party lists before any row is written.
+      validateRaciAssignments(body.raciAssignments)
+      validatePartyLinks(body.partyLinks ?? [])
 
       const agreementId = await withTransaction(async ({ conn, tx }) => {
         // Only a duplicate on the agreement row itself means "code exists".
@@ -97,9 +106,10 @@ export const agreementRoutes = (app: BaseApp) =>
         const agreementVersionId = Number(versionInsert.insertId)
         await conn.execute('UPDATE agreement SET current_version_id = ? WHERE agreement_id = ?', [agreementVersionId, newAgreementId])
 
-        await replaceVersionServices(conn, agreementVersionId, body.serviceIds ?? [])
-        await replaceVersionParties(conn, agreementVersionId, body.partyLinks ?? [])
-        await replaceVersionRaci(conn, agreementVersionId, body.raciAssignments, lookups)
+        // A brand-new version has no rows to delete (isNew skips the DELETE).
+        await replaceVersionServices(conn, agreementVersionId, body.serviceIds ?? [], { isNew: true })
+        await replaceVersionParties(conn, agreementVersionId, body.partyLinks ?? [], { isNew: true })
+        await replaceVersionRaci(conn, agreementVersionId, body.raciAssignments, lookups, { isNew: true })
 
         await writeAudit(tx, 'agreement', newAgreementId, 'CREATE', actor.userAccountId, null, { agreementId: newAgreementId, agreementVersionId, ...body })
         return newAgreementId
@@ -151,7 +161,10 @@ export const agreementRoutes = (app: BaseApp) =>
 
         const [numberRows] = await conn.execute<RowDataPacket[]>('SELECT MAX(version_number) AS max_version FROM agreement_version WHERE agreement_id = ?', [agreementId])
         const newVersionNumber = nextVersionNumber([numberRows[0]?.max_version == null ? null : Number(numberRows[0].max_version)])
-        const versionTitle = (body.versionTitle ?? `${source.version_title} (Draft ${newVersionNumber})`).slice(0, 255)
+        // Cut by code points (VARCHAR counts characters), never inside a surrogate pair.
+        const versionTitle = Array.from(body.versionTitle ?? `${source.version_title} (Draft ${newVersionNumber})`)
+          .slice(0, 255)
+          .join('')
 
         const [versionInsert] = await conn.execute<ResultSetHeader>(
           `INSERT INTO agreement_version
@@ -225,7 +238,8 @@ export const agreementRoutes = (app: BaseApp) =>
     {
       body: t.Object({
         sourceVersionId: OptId,
-        versionTitle: OptStr(255),
+        // Omitted or null: a default title is derived; a given title must not be blank.
+        versionTitle: t.Optional(t.Nullable(Name(255))),
         summaryOfChanges: OptText,
       }),
     },

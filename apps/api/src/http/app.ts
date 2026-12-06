@@ -7,8 +7,10 @@ import { Elysia } from 'elysia'
 import { jwtPlugin } from '../auth/jwt'
 import { PUBLIC_ROUTES, loadAuthUser, requireAdminFor, type AuthUser } from '../auth/guard'
 import { ALLOWED_ORIGINS } from '../config/env'
-import { HttpError, resolveError } from '../lib/errors'
+import { HttpError, dbErrorTag, resolveError } from '../lib/errors'
+import { jsonValueProblem, MAX_JSON_DEPTH } from '../lib/text'
 import { utcLogStamp } from '../lib/util'
+import { MAX_REQUEST_BODY_BYTES } from './schemas'
 
 // ── App ───────────────────────────────────────────────────────────────────────
 
@@ -16,6 +18,35 @@ const SECURITY_HEADERS: Record<string, string> = {
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'no-referrer',
   'x-frame-options': 'DENY',
+  // API responses carry user data and tokens: never store them in any cache.
+  'cache-control': 'no-store',
+}
+
+/** Requests whose route handler phase has begun (after validation). */
+const handlerStarted = new WeakSet<Request>()
+
+const METHODS_WITH_BODY = new Set(['POST', 'PUT', 'PATCH'])
+
+/**
+ * Reject a request body before it is read: 413 when the declared length is
+ * over MAX_REQUEST_BODY_BYTES, 415 when a POST/PUT/PATCH carries a body that
+ * is not JSON. An empty body is fine with any (or no) content type.
+ * Returns null when the request may go on.
+ */
+export function requestBodyProblem(request: Request): HttpError | null {
+  const declared = request.headers.get('content-length')
+  const length = declared === null ? null : Number(declared)
+  if (length !== null && Number.isFinite(length) && length > MAX_REQUEST_BODY_BYTES) {
+    return new HttpError(413, `The request body is too large (limit ${MAX_REQUEST_BODY_BYTES} bytes).`)
+  }
+  if (!METHODS_WITH_BODY.has(request.method)) return null
+  const hasBody = (length !== null && length > 0) || request.headers.has('transfer-encoding')
+  if (!hasBody) return null
+  const mediaType = (request.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase()
+  if (mediaType !== 'application/json') {
+    return new HttpError(415, 'The request body must be JSON (Content-Type: application/json).')
+  }
+  return null
 }
 
 /** Best-effort, SQL-free summary of an Elysia validation error. */
@@ -39,19 +70,48 @@ export function createApp() {
   return new Elysia()
     // Registered first and globally, so it covers every route and plugin below.
     .onError({ as: 'global' }, ({ code, error, set, request, path }) => {
-      const resolved = resolveError(error, code)
-      if (resolved.internal) {
-        console.error(`${utcLogStamp()} ${request.method} ${path} -> 500`, error)
+      const resolved = resolveError(error, code, { duringRequestParsing: !handlerStarted.has(request) })
+      if (resolved.fromDb) {
+        // Mapped DB errors (1366, 1406, 1062, 503s, ...) get a client-facing
+        // answer but are still logged: method, path and errno/code only, never
+        // the request body or the SQL. Unavailability (5xx) is an error, the
+        // rest a warning.
+        const line = `${utcLogStamp()} ${request.method} ${path} -> ${resolved.status} (db: ${dbErrorTag(error)})`
+        if (resolved.status >= 500) console.error(line)
+        else console.warn(line)
+      } else if (resolved.internal || resolved.status >= 500) {
+        console.error(`${utcLogStamp()} ${request.method} ${path} -> ${resolved.status}`, error)
       }
       set.status = resolved.status
+      if (resolved.retryAfterSeconds) set.headers['retry-after'] = String(resolved.retryAfterSeconds)
       const message = code === 'VALIDATION' ? (validationSummary(error) ?? resolved.message) : resolved.message
       // `message` is the primary field; `error` is kept for older clients.
       return { message, error: message }
     })
-    .onRequest(({ set }) => {
-      Object.assign(set.headers, SECURITY_HEADERS)
-    })
+    // CORS before any other request hook: request hooks run in registration
+    // order, so the CORS headers are already set when the body check below
+    // (413/415) or anything later throws, and the browser can read the error.
     .use(cors({ origin: ALLOWED_ORIGINS, credentials: false }))
+    .onRequest(({ set, request }) => {
+      Object.assign(set.headers, SECURITY_HEADERS)
+      const problem = requestBodyProblem(request)
+      if (problem) throw problem
+    })
+    // Before validation: refuse hostile nesting (which would overflow the
+    // validator's recursion) and unpaired surrogates anywhere in the body or
+    // query (MariaDB cannot store them; the SQL text would not even parse).
+    .onTransform({ as: 'global' }, ({ body, query }) => {
+      for (const value of [body, query]) {
+        const problem = jsonValueProblem(value)
+        if (problem === 'tooDeep') throw new HttpError(400, `The request body is nested too deeply (limit ${MAX_JSON_DEPTH} levels).`)
+        if (problem === 'loneSurrogate') throw new HttpError(422, 'The request contains text that is not valid Unicode (an unpaired UTF-16 surrogate).')
+      }
+    })
+    // Marks the end of parse/transform/validation for this request: from here
+    // on a stack overflow is a bug (500), not a hostile body (400).
+    .onBeforeHandle({ as: 'global' }, ({ request }) => {
+      handlerStarted.add(request)
+    })
     .use(jwtPlugin)
     .use(
       swagger({

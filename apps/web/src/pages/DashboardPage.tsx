@@ -12,7 +12,7 @@ import { formatDateOnly } from '../lib/format'
 const AGREEMENT_COLUMNS = ['Code', 'Title', 'Type', 'Status', 'Review Due']
 
 export function DashboardPage() {
-  const { api, bootstrap, setError } = useApp()
+  const { api, setError } = useApp()
   const [dashboard, setDashboard] = useState<DashboardReviews | null>(null)
   const [loading, setLoading] = useState(true)
 
@@ -27,8 +27,9 @@ export function DashboardPage() {
 
   const dueReviews = dashboard?.dueReviews ?? []
   const pendingApprovals = dashboard?.pendingApprovals ?? []
-  const missingAccountable = bootstrap?.dashboards?.missingAccountable ?? []
-  const agreements = bootstrap?.dashboards?.agreements ?? []
+  const missingAccountable = dashboard?.missingAccountable ?? []
+  const agreements = dashboard?.recentAgreements ?? []
+  const agreementCount = dashboard?.agreementCount ?? agreements.length
 
   const { userMap } = useBootstrapMaps()
 
@@ -46,7 +47,7 @@ export function DashboardPage() {
         <StatCard label="Due Reviews" value={dueReviews.length} accent={dueReviews.length > 0 ? 'warning' : 'default'} />
         <StatCard label="Pending Approvals" value={pendingApprovals.length} accent={pendingApprovals.length > 0 ? 'warning' : 'default'} />
         <StatCard label="Missing Accountable" value={missingAccountable.length} accent={missingAccountable.length > 0 ? 'danger' : 'default'} />
-        <StatCard label="Total Agreements" value={agreements.length} />
+        <StatCard label="Total Agreements" value={agreementCount} />
       </div>
 
       <div className="grid gap-6 lg:grid-cols-2">
@@ -112,7 +113,7 @@ export function DashboardPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {agreements.slice(0, 8).map((item) => (
+                  {agreements.map((item) => (
                     <tr key={item.agreement_id} className="hover:bg-background-elevated">
                       <th scope="row" className="py-2 pr-4 text-left font-mono text-xs font-medium">
                         <Link to={`/agreements/${item.agreement_id}`} className="text-foreground underline underline-offset-2">

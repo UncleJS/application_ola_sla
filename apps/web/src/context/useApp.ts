@@ -19,6 +19,8 @@ export interface AppContextValue {
   setError: (msg: string | null) => void
   login: (emailAddress: string, password: string) => Promise<void>
   logout: (reason?: string) => void
+  /** Swap in a fresh session token (after changing your own password). */
+  replaceToken: (token: string) => void
   reloadBootstrap: () => Promise<void>
   entityOptions: (type: StakeholderType) => { id: string; label: string }[]
 }

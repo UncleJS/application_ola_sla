@@ -7,8 +7,10 @@ import { userAccount } from '@application-ola-sla/db'
 import { errorBody, type BaseApp } from '../http/app'
 import { requireUser } from '../auth/guard'
 import { DUMMY_PASSWORD_HASH, loginGuard } from '../auth/login'
-import { JWT_EXPIRES_IN_SECONDS } from '../config/env'
+import { signSessionToken } from '../auth/jwt'
 import { db } from '../db/pool'
+import { Email, Password } from '../http/schemas'
+import { emailThrottleKey, normalizeEmail } from '../lib/text'
 
 export const authRoutes = (app: BaseApp) =>
   app
@@ -16,7 +18,9 @@ export const authRoutes = (app: BaseApp) =>
     '/auth/login',
     async ({ body, jwt, set, request, server }) => {
       const ip = server?.requestIP(request)?.address ?? 'unknown'
-      const account = body.emailAddress.trim().toLowerCase()
+      // Backoff key folds case and accents; the lookup uses the stored form
+      // (trimmed, NFC, lower-case, compared byte for byte).
+      const account = emailThrottleKey(body.emailAddress)
       const gate = loginGuard.check(ip, account)
       if (!gate.allowed || !gate.attempt) {
         set.status = 429
@@ -30,7 +34,7 @@ export const authRoutes = (app: BaseApp) =>
         ;[user] = await db
           .select()
           .from(userAccount)
-          .where(and(eq(userAccount.emailAddress, body.emailAddress.trim()), isNull(userAccount.archivedAt)))
+          .where(and(eq(userAccount.emailAddress, normalizeEmail(body.emailAddress)), isNull(userAccount.archivedAt)))
           .limit(1)
 
         // Always run one hash verification, even for unknown accounts.
@@ -45,12 +49,9 @@ export const authRoutes = (app: BaseApp) =>
         attempt.release()
       }
 
-      const token = await jwt.sign({
-        sub: String(user.userAccountId),
-        userAccountId: user.userAccountId,
-        // Standard JWT expiry claim — verified automatically on every request.
-        exp: Math.floor(Date.now() / 1000) + JWT_EXPIRES_IN_SECONDS,
-      })
+      // token_version comes from the same row read as the hash, so a password
+      // change committed after this SELECT always revokes this token.
+      const token = await signSessionToken(jwt, user)
 
       return {
         token,
@@ -65,8 +66,8 @@ export const authRoutes = (app: BaseApp) =>
     },
     {
       body: t.Object({
-        emailAddress: t.String({ minLength: 1, maxLength: 255 }),
-        password: t.String({ minLength: 1, maxLength: 1024 }),
+        emailAddress: Email,
+        password: Password,
       }),
     },
   )
