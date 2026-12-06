@@ -1,20 +1,68 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (C) 2026 UncleJS */
 @import "tailwindcss";
 
-@theme {
-  --color-background: #050816;
-  --color-background-panel: #0b1220;
-  --color-background-elevated: #111827;
-  --color-foreground: #ffffff;
-  --color-border: #334155;
-  --color-primary: #22c55e;
-  --color-primary-contrast: #04110a;
-  --color-danger: #ef4444;
-  --color-warning: #f59e0b;
-  --color-muted: #1e293b;
+/*
+ * Theme tokens. Dark is the default; light is opt-in via the header toggle,
+ * which sets <html data-theme="light"> (see index.html and ThemeToggle).
+ * Contrast (text on its own background): foreground >= 15:1, primary/danger/
+ * warning text >= 4.5:1, *-contrast on the matching fill >= 4.5:1, both themes.
+ */
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --theme-background: #050816;
+  --theme-background-panel: #0b1220;
+  --theme-background-elevated: #111827;
+  --theme-foreground: #ffffff;
+  --theme-border: #475569;
+  --theme-muted: #1e293b;
+  --theme-primary: #22c55e;
+  --theme-primary-strong: #4ade80;
+  --theme-primary-contrast: #04110a;
+  --theme-danger: #f87171;
+  --theme-danger-contrast: #1a0505;
+  --theme-warning: #fbbf24;
+  --theme-warning-contrast: #1a1200;
+  --theme-info: #60a5fa;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --theme-background: #f8fafc;
+  --theme-background-panel: #ffffff;
+  --theme-background-elevated: #f1f5f9;
+  --theme-foreground: #0f172a;
+  --theme-border: #64748b;
+  --theme-muted: #e2e8f0;
+  --theme-primary: #15803d;
+  --theme-primary-strong: #166534;
+  --theme-primary-contrast: #ffffff;
+  --theme-danger: #b91c1c;
+  --theme-danger-contrast: #ffffff;
+  --theme-warning: #b45309;
+  --theme-warning-contrast: #ffffff;
+  --theme-info: #1d4ed8;
+}
+
+@theme inline {
+  --color-background: var(--theme-background);
+  --color-background-panel: var(--theme-background-panel);
+  --color-background-elevated: var(--theme-background-elevated);
+  --color-foreground: var(--theme-foreground);
+  --color-border: var(--theme-border);
+  --color-muted: var(--theme-muted);
+  --color-primary: var(--theme-primary);
+  --color-primary-strong: var(--theme-primary-strong);
+  --color-primary-contrast: var(--theme-primary-contrast);
+  --color-danger: var(--theme-danger);
+  --color-danger-contrast: var(--theme-danger-contrast);
+  --color-warning: var(--theme-warning);
+  --color-warning-contrast: var(--theme-warning-contrast);
+  --color-info: var(--theme-info);
 }
 
 :root {
-  color-scheme: dark;
   font-family: Inter, ui-sans-serif, system-ui, sans-serif;
 }
 
@@ -34,4 +82,284 @@ input,
 select,
 button {
   font: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+/* Hides content visually but keeps it in the accessibility tree */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+/* ---------- Form validation (:user-invalid, synced to aria-invalid in lib/formErrors) ---------- */
+:is(input, select, textarea):is(:user-invalid, [aria-invalid="true"]) {
+  border-color: var(--color-danger);
+}
+
+/* ---------- Native <dialog> (ConfirmDialog, SlideOver) ---------- */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgb(0 0 0 / 0.6);
+}
+
+dialog.confirm-dialog {
+  max-inline-size: min(28rem, calc(100dvw - 2rem));
+  inline-size: 100%;
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: 1rem;
+  background: var(--color-background-panel);
+  color: var(--color-foreground);
+}
+
+dialog.drawer {
+  margin: 0 0 0 auto;
+  inset-block: 0;
+  block-size: 100dvh;
+  max-block-size: 100dvh;
+  inline-size: min(36rem, 100dvw);
+  max-inline-size: 100dvw;
+  padding: 0;
+  border: 0;
+  border-inline-start: 1px solid var(--color-border);
+  background: var(--color-background-panel);
+  color: var(--color-foreground);
+}
+
+dialog.drawer[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog.drawer,
+  dialog.drawer::backdrop {
+    transition: translate 0.25s ease, opacity 0.25s ease, display 0.25s, overlay 0.25s;
+    transition-behavior: allow-discrete;
+  }
+
+  dialog.drawer:not([open]) {
+    translate: 100% 0;
+  }
+
+  dialog.drawer:not([open])::backdrop {
+    opacity: 0;
+  }
+
+  @starting-style {
+    dialog.drawer[open] {
+      translate: 100% 0;
+    }
+
+    dialog.drawer[open]::backdrop {
+      opacity: 0;
+    }
+  }
+}
+
+/* ---------- Popovers (nav menu, master data list, multi-select, toast, date picker) ---------- */
+@supports not selector(:popover-open) {
+  [popover]:not(.\:popover-open) {
+    display: none;
+  }
+}
+
+.anchored-popover {
+  border: 1px solid var(--color-border);
+  border-radius: 0.75rem;
+  background: var(--color-background-elevated);
+  color: var(--color-foreground);
+  padding: 0.5rem;
+  max-block-size: min(24rem, calc(100dvh - 2rem));
+  overflow: auto;
+}
+
+@supports (position-area: block-end) {
+  .anchored-popover {
+    inset: auto;
+    margin: 0.25rem 0 0;
+    position-area: block-end span-inline-end;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+}
+
+/* Primary navigation: popover list below the md breakpoint, inline row above it. */
+.site-menu {
+  border: 1px solid var(--color-border);
+  border-radius: 0.75rem;
+  background: var(--color-background-panel);
+  color: var(--color-foreground);
+  padding: 0.5rem;
+  position: fixed;
+  inset: auto;
+  inset-block-start: 4.5rem;
+  inset-inline-end: 1rem;
+  inline-size: min(80dvw, 20rem);
+  max-block-size: calc(100dvh - 6rem);
+  margin: 0;
+  overflow: auto;
+}
+
+@media (width >= 48rem) {
+  .site-menu {
+    position: static;
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    inline-size: auto;
+    max-block-size: none;
+    overflow: visible;
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+
+  .site-menu::backdrop {
+    display: none;
+  }
+}
+
+.site-nav a[aria-current="page"] {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.35em;
+  text-decoration-color: var(--color-primary);
+}
+
+@media (forced-colors: active) {
+  .site-nav a[aria-current="page"] {
+    text-decoration-color: CanvasText;
+  }
+}
+
+/* ---------- Toast (persistent, popover="manual") ---------- */
+.toast {
+  inset: auto 1rem 1rem auto;
+  margin: 0;
+  max-inline-size: min(28rem, calc(100dvw - 2rem));
+  border: 1px solid var(--color-border);
+  border-radius: 0.75rem;
+  background: var(--color-background-elevated);
+  color: var(--color-foreground);
+  padding: 0.75rem 1rem;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .toast {
+    transition: opacity 0.2s ease, translate 0.2s ease, display 0.2s, overlay 0.2s;
+    transition-behavior: allow-discrete;
+  }
+
+  .toast:not(:popover-open) {
+    opacity: 0;
+    translate: 0 0.5rem;
+  }
+
+  @starting-style {
+    .toast:popover-open {
+      opacity: 0;
+      translate: 0 0.5rem;
+    }
+  }
+}
+
+/* ---------- Accordions (<details>/<summary>) ---------- */
+summary.disclosure {
+  list-style: none;
+  cursor: pointer;
+}
+
+summary.disclosure::-webkit-details-marker {
+  display: none;
+}
+
+summary.disclosure::before {
+  content: "\25B6";
+  content: "\25B6" / "";
+  display: inline-block;
+  margin-inline-end: 0.5rem;
+  font-size: 0.7em;
+  transition: rotate 0.15s ease;
+}
+
+details[open] > summary.disclosure::before {
+  rotate: 90deg;
+}
+
+/* ---------- Responsive data tables ---------- */
+.table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  max-block-size: min(40rem, 80vh);
+  container-type: inline-size;
+}
+
+.data-table {
+  inline-size: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.data-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  background: var(--color-background-panel);
+}
+
+@container (width < 600px) {
+  .data-table,
+  .data-table thead,
+  .data-table tbody,
+  .data-table tr,
+  .data-table th,
+  .data-table td {
+    display: block;
+  }
+
+  .data-table caption {
+    display: block;
+  }
+
+  /* Hide column headers from layout and screen readers; labels are injected per cell. */
+  .data-table thead {
+    display: none;
+  }
+
+  .data-table tbody tr {
+    margin-block-end: 1rem;
+    border: 1px solid var(--color-border);
+    border-radius: 0.75rem;
+  }
+
+  .data-table tbody th {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
+    background: var(--color-background-elevated);
+  }
+
+  .data-table td:nth-child(2)::before { content: var(--label-2) ": "; font-weight: 600; }
+  .data-table td:nth-child(3)::before { content: var(--label-3) ": "; font-weight: 600; }
+  .data-table td:nth-child(4)::before { content: var(--label-4) ": "; font-weight: 600; }
+  .data-table td:nth-child(5)::before { content: var(--label-5) ": "; font-weight: 600; }
+  .data-table td:nth-child(6)::before { content: var(--label-6) ": "; font-weight: 600; }
+  .data-table td:nth-child(7)::before { content: var(--label-7) ": "; font-weight: 600; }
+  .data-table td:nth-child(8)::before { content: var(--label-8) ": "; font-weight: 600; }
 }

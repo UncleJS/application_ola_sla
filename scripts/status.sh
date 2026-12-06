@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 UncleJS
 # status.sh — Overview of all project services, containers, volumes, and images.
 set -euo pipefail
 
-PROJECT_NAME="application-ola-sla"
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+
+usage() {
+  echo "Usage: scripts/status.sh [-h|--help]"
+  echo "Shows services, containers, volumes, images and endpoints for ${PROJECT_NAME}."
+}
+handle_help usage "$@"; require_no_args "$@"
 
 # ── Colours ───────────────────────────────────────────────────────────────────
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
@@ -45,7 +53,7 @@ done
 echo ""
 echo -e "${BOLD}Containers${RESET}"
 
-CONTAINER_OUTPUT="$(podman ps -a --filter "name=${PROJECT_NAME}" \
+CONTAINER_OUTPUT="$(podman ps -a --filter "label=${LABEL}" \
   --format "table {{.Names}}\t{{.Status}}\t{{.Image}}" 2>/dev/null)"
 
 if [[ -n "$CONTAINER_OUTPUT" ]]; then
@@ -69,11 +77,13 @@ fi
 echo ""
 echo -e "${BOLD}Volumes${RESET}"
 
-VOLS="$(podman volume ls --filter "name=${PROJECT_NAME}" --format "{{.Name}}" 2>/dev/null)"
+VOLS="$(podman volume ls --format "{{.Name}}" 2>/dev/null | own_names)"
 if [[ -n "$VOLS" ]]; then
   while IFS= read -r vol; do
-    SIZE="$(podman volume inspect "${vol}" --format "{{.Mountpoint}}" 2>/dev/null \
-      | xargs du -sh 2>/dev/null | cut -f1 || echo "?")"
+    MP="$(podman volume inspect "${vol}" --format "{{.Mountpoint}}" 2>/dev/null || true)"
+    # du may exit non-zero on unreadable files (rootless subuids) yet still print a total.
+    SIZE="$( { [[ -n "$MP" ]] && du -sh "$MP" 2>/dev/null || true; } | cut -f1 | head -n1)"
+    [[ -n "$SIZE" ]] || SIZE="?"
     printf "  ${CYAN}●${RESET} %-45s %s\n" "${vol}" "${SIZE}"
   done <<< "$VOLS"
 else
@@ -87,7 +97,8 @@ echo -e "${BOLD}Images${RESET}"
 IMAGE_OUTPUT="$(podman images "localhost/${PROJECT_NAME}-dev" \
   --format "table {{.Repository}}:{{.Tag}}\t{{.Size}}\t{{.CreatedSince}}" 2>/dev/null)"
 
-if [[ -n "$IMAGE_OUTPUT" && "$IMAGE_OUTPUT" != "REPOSITORY:TAG"* ]]; then
+# The "table" format always prints a header line; more than one line means images exist.
+if [[ "$(printf '%s\n' "$IMAGE_OUTPUT" | grep -c .)" -gt 1 ]]; then
   while IFS= read -r line; do
     if echo "$line" | grep -q "^REPOSITORY"; then
       echo -e "  ${DIM}${line}${RESET}"
@@ -115,5 +126,5 @@ fi
 
 # ── Quick commands ────────────────────────────────────────────────────────────
 echo ""
-echo -e "${DIM}  start.sh │ stop.sh │ logs.sh [service] [-f] │ dev.sh (rebuild) │ uninstall.sh --help${RESET}"
+echo -e "${DIM}  start.sh │ stop.sh │ logs.sh [service] [-f] │ restart.sh │ build.sh │ ./dev.sh (rebuild) │ uninstall.sh --help${RESET}"
 echo ""

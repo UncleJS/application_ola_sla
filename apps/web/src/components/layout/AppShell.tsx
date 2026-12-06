@@ -1,8 +1,14 @@
-import { useState, useRef, useEffect } from 'react'
-import { Link, NavLink, useNavigate } from 'react-router-dom'
-import type { ReactNode } from 'react'
-import { useApp } from '../../context/AppContext'
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 UncleJS
+import { Suspense, useEffect, useId, useRef, useState } from 'react'
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { ChevronDown, LogOut, Menu, X } from 'lucide-react'
+import { useApp } from '../../context/useApp'
+import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { cn } from '../../lib/utils'
+import { ToastProvider } from '../feedback/Toast'
+import { ThemeToggle } from './ThemeToggle'
+import { LicenseFooter } from './LicenseFooter'
 
 const MASTER_LINKS = [
   { label: 'Users', to: '/master/users' },
@@ -18,96 +24,155 @@ const MASTER_LINKS = [
   { label: 'Measurement Frequencies', to: '/master/measurement-frequencies' },
 ]
 
-export function AppShell({ children }: { children: ReactNode }) {
+const navLinkClass = ({ isActive }: { isActive: boolean }) =>
+  cn('block rounded-md px-3 py-2 text-sm font-medium text-foreground hover:bg-background-elevated', isActive && 'bg-background-elevated')
+
+function PageFallback() {
+  return <p className="text-sm text-foreground" role="status">Loading…</p>
+}
+
+/**
+ * Layout route for every signed-in page: header with the primary navigation, global error
+ * banner, the routed page (<Outlet/>) and the license footer. It stays mounted across
+ * navigations, so only the page content changes.
+ */
+export function AppShell() {
   const { user, logout, error, setError } = useApp()
   const navigate = useNavigate()
+  const location = useLocation()
+  const isWide = useMediaQuery('(width >= 48rem)')
+  const menuId = useId()
+  const masterId = useId()
+  const menuRef = useRef<HTMLUListElement>(null)
+  const masterRef = useRef<HTMLUListElement>(null)
   const [masterOpen, setMasterOpen] = useState(false)
-  const masterRef = useRef<HTMLDivElement>(null)
+  const [menuOpen, setMenuOpen] = useState(false)
 
+  // Close the open menus after navigating.
   useEffect(() => {
-    function handleOutsideClick(e: MouseEvent) {
-      if (masterRef.current && !masterRef.current.contains(e.target as Node)) {
-        setMasterOpen(false)
-      }
+    masterRef.current?.hidePopover?.()
+    if (!isWide) menuRef.current?.hidePopover?.()
+  }, [location.pathname, isWide])
+
+  // aria-expanded follows the native popover state.
+  useEffect(() => {
+    const master = masterRef.current
+    const menu = menuRef.current
+    const onMaster = (e: Event) => setMasterOpen((e as ToggleEvent).newState === 'open')
+    const onMenu = (e: Event) => setMenuOpen((e as ToggleEvent).newState === 'open')
+    master?.addEventListener('toggle', onMaster)
+    menu?.addEventListener('toggle', onMenu)
+    return () => {
+      master?.removeEventListener('toggle', onMaster)
+      menu?.removeEventListener('toggle', onMenu)
     }
-    document.addEventListener('mousedown', handleOutsideClick)
-    return () => document.removeEventListener('mousedown', handleOutsideClick)
-  }, [])
+  }, [isWide])
 
   function handleLogout() {
     logout()
     navigate('/login')
   }
 
-  const navLinkClass = ({ isActive }: { isActive: boolean }) =>
-    cn('px-3 py-2 rounded-md text-sm font-medium transition hover:bg-background-elevated', isActive ? 'bg-background-elevated text-foreground' : 'text-foreground')
+  const onMasterPage = location.pathname.startsWith('/master/')
 
   return (
-    <div className="min-h-screen bg-background text-foreground">
-      {/* Top Nav */}
-      <header className="border-b border-border bg-background-panel px-6 py-3 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-6">
-          <Link to="/dashboard" className="text-base font-bold text-foreground whitespace-nowrap shrink-0">
-            Agreement&nbsp;Management
-          </Link>
-          <nav className="hidden md:flex items-center gap-1">
-            <NavLink to="/dashboard" className={navLinkClass}>Dashboard</NavLink>
-            <NavLink to="/agreements" className={({ isActive }: { isActive: boolean }) => navLinkClass({ isActive })}>Agreements</NavLink>
-
-            {/* Master Data dropdown */}
-            <div className="relative" ref={masterRef}>
-              <button
-                className={cn('px-3 py-2 rounded-md text-sm font-medium transition hover:bg-background-elevated text-foreground flex items-center gap-1', masterOpen && 'bg-background-elevated')}
-                onClick={() => setMasterOpen((v) => !v)}
-              >
-                Master Data
-                <span className="text-xs">▾</span>
-              </button>
-              {masterOpen && (
-                <div className="absolute left-0 top-full mt-1 z-50 w-52 rounded-lg border border-border bg-background-panel shadow-lg py-1">
-                  {MASTER_LINKS.map((link) => (
-                    <Link
-                      key={link.to}
-                      to={link.to}
-                      className="block px-4 py-2 text-sm text-foreground hover:bg-background-elevated transition"
-                      onClick={() => setMasterOpen(false)}
-                    >
-                      {link.label}
-                    </Link>
-                  ))}
-                </div>
+    <ToastProvider>
+      <div className="flex min-h-screen flex-col bg-background text-foreground">
+        <header className="flex items-center justify-between gap-2 border-b border-border bg-background-panel px-3 py-3 sm:gap-4 sm:px-6">
+          <div className="flex min-w-0 items-center gap-3 sm:gap-6">
+            <Link to="/dashboard" className="min-w-0 truncate whitespace-nowrap text-base font-bold text-foreground">
+              Agreement&nbsp;Management
+            </Link>
+            <nav className="site-nav" aria-label="Primary">
+              {!isWide && (
+                <button
+                  type="button"
+                  popoverTarget={menuId}
+                  aria-controls={menuId}
+                  aria-expanded={menuOpen}
+                  className="inline-flex items-center gap-2 rounded-md border border-border bg-background-elevated px-3 py-1.5 text-sm text-foreground hover:bg-muted"
+                >
+                  {menuOpen ? <X aria-hidden="true" className="h-4 w-4" /> : <Menu aria-hidden="true" className="h-4 w-4" />}
+                  <span className="sr-only sm:not-sr-only">Menu</span>
+                </button>
               )}
-            </div>
+              {/* One list for both layouts: a popover below md, an inline row above it. */}
+              <ul
+                key={isWide ? 'wide' : 'narrow'}
+                ref={menuRef}
+                id={menuId}
+                className="site-menu list-none"
+                popover={isWide ? undefined : 'auto'}
+              >
+                <li><NavLink to="/dashboard" className={navLinkClass}>Dashboard</NavLink></li>
+                <li><NavLink to="/agreements" end={false} className={navLinkClass}>Agreements</NavLink></li>
+                <li>
+                  <button
+                    type="button"
+                    popoverTarget={masterId}
+                    aria-controls={masterId}
+                    aria-expanded={masterOpen}
+                    className={cn(
+                      'flex w-full items-center gap-1 rounded-md px-3 py-2 text-sm font-medium text-foreground hover:bg-background-elevated',
+                      onMasterPage && 'bg-background-elevated underline decoration-primary decoration-2 underline-offset-[0.35em]',
+                    )}
+                  >
+                    Master Data
+                    <ChevronDown aria-hidden="true" className="h-3 w-3" />
+                  </button>
+                  <ul ref={masterRef} id={masterId} popover="auto" className="anchored-popover w-56 list-none">
+                    {MASTER_LINKS.map((link) => (
+                      <li key={link.to}>
+                        <NavLink to={link.to} className={navLinkClass}>{link.label}</NavLink>
+                      </li>
+                    ))}
+                  </ul>
+                </li>
+                <li><NavLink to="/audit" className={navLinkClass}>Audit</NavLink></li>
+              </ul>
+            </nav>
+          </div>
 
-            <NavLink to="/audit" className={navLinkClass}>Audit</NavLink>
-          </nav>
-        </div>
+          <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+            <ThemeToggle />
+            {user && (
+              <>
+                <span className="hidden text-sm text-foreground sm:block">{user.fullName}</span>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="inline-flex items-center gap-2 rounded-md border border-border bg-background-elevated px-3 py-1.5 text-sm text-foreground hover:bg-muted"
+                >
+                  <LogOut aria-hidden="true" className="h-4 w-4 sm:hidden" />
+                  <span className="sr-only sm:not-sr-only">Sign out</span>
+                </button>
+              </>
+            )}
+          </div>
+        </header>
 
-        {user && (
-          <div className="flex items-center gap-3 shrink-0">
-            <span className="hidden sm:block text-sm text-foreground/80">{user.fullName}</span>
+        {error && (
+          <div role="alert" className="flex items-start justify-between gap-4 border-b border-danger bg-danger/10 px-6 py-3">
+            <p className="text-sm text-foreground">{error}</p>
             <button
-              onClick={handleLogout}
-              className="px-3 py-1.5 rounded-md border border-border bg-background-elevated text-sm text-foreground hover:brightness-110 transition"
+              type="button"
+              onClick={() => setError(null)}
+              aria-label="Dismiss error"
+              className="shrink-0 rounded p-1 text-foreground hover:bg-muted"
             >
-              Sign out
+              <X aria-hidden="true" className="h-4 w-4" />
             </button>
           </div>
         )}
-      </header>
 
-      {/* Global error banner */}
-      {error && (
-        <div className="bg-red-950 border-b border-red-700 px-6 py-3 flex items-start justify-between gap-4">
-          <p className="text-sm text-foreground">{error}</p>
-          <button onClick={() => setError(null)} className="text-sm text-foreground/70 hover:text-foreground shrink-0">✕</button>
-        </div>
-      )}
+        <main className="flex-1 px-6 py-6">
+          <Suspense fallback={<PageFallback />}>
+            <Outlet />
+          </Suspense>
+        </main>
 
-      {/* Page content — full width */}
-      <main className="px-6 py-6">
-        {children}
-      </main>
-    </div>
+        <LicenseFooter />
+      </div>
+    </ToastProvider>
   )
 }

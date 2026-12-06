@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 UncleJS
+
+/**
+ * Shapes of the API responses the web app reads. They are declared as `type`
+ * aliases (not interfaces) so every record is assignable to `MasterRow`
+ * (`Record<string, unknown>`), which the config-driven master data page needs.
+ *
+ * Timestamps arrive as ISO 8601 strings in UTC; date-only fields as yyyy-MM-dd.
+ * Fields that non-admins may not see (other users' e-mail and admin flag) are optional.
+ */
+
+/** A generic record, indexed by field name (master data rows, raw view rows). */
+export type MasterRow = Record<string, unknown>
+
+export type Id = number
+
+// ── Users and session ──────────────────────────────────────────────────────
+
+export type CurrentUser = {
+  userAccountId: Id
+  fullName: string
+  emailAddress?: string
+  isAdmin?: boolean
+  internalTeamId: Id | null
+}
+
+export type UserAccount = {
+  userAccountId: Id
+  fullName: string
+  emailAddress?: string
+  isAdmin?: boolean | number
+  internalTeamId: Id | null
+  teamRoleId?: Id | null
+  archivedAt?: string | null
+  archivedReason?: string | null
+}
+
+// ── Master data ────────────────────────────────────────────────────────────
+
+export type Client = { clientId: Id; clientName: string; archivedAt?: string | null }
+export type InternalTeam = { internalTeamId: Id; teamName: string; buId?: Id | null; archivedAt?: string | null }
+export type Supplier = { supplierId: Id; supplierName: string; archivedAt?: string | null }
+export type Service = { serviceId: Id; serviceName: string; serviceCategoryId?: Id | null; archivedAt?: string | null }
+export type ServiceCategory = { serviceCategoryId: Id; categoryName: string; archivedAt?: string | null }
+export type MeasureCategory = { measureCategoryId: Id; categoryName: string }
+export type MeasurementUnit = { measurementUnitId: Id; unitName: string; unitSymbol?: string | null }
+export type MeasurementFrequency = { measurementFrequencyId: Id; frequencyName: string }
+
+export type MasterData = {
+  clients?: Client[]
+  clientAreas?: MasterRow[]
+  businessUnits?: MasterRow[]
+  internalTeams?: InternalTeam[]
+  suppliers?: Supplier[]
+  serviceCategories?: ServiceCategory[]
+  services?: Service[]
+  users?: UserAccount[]
+  measureCategories?: MeasureCategory[]
+  measurementUnits?: MeasurementUnit[]
+  measurementFrequencies?: MeasurementFrequency[]
+  teamRoles?: MasterRow[]
+}
+
+export type MasterDataKey = keyof MasterData
+
+/** Rows from the database views (snake_case columns). */
+export type CurrentAgreementRow = {
+  agreement_id: Id
+  agreement_code: string
+  agreement_title: string
+  agreement_type_code: string
+  client_name?: string | null
+  owning_team_name?: string | null
+  status_code?: string | null
+  effective_from?: string | null
+  review_due_date?: string | null
+}
+
+export type DueReviewRow = {
+  agreement_id: Id
+  agreement_version_id: Id
+  agreement_code: string
+  agreement_title?: string
+  agreement_type_code?: string
+  version_number?: number
+  review_due_date: string | null
+  days_until_review?: number | null
+}
+
+export type PendingApprovalRow = {
+  agreement_approval_id: Id
+  agreement_id: Id
+  agreement_version_id: Id
+  agreement_code: string
+  version_number?: number
+  version_title?: string
+  approver_user_id: Id
+  status_code?: string
+}
+
+export type MissingAccountableRow = MasterRow
+
+export type Bootstrap = {
+  currentUser?: CurrentUser
+  masterData?: MasterData
+  dashboards?: {
+    agreements?: CurrentAgreementRow[]
+    dueReviews?: DueReviewRow[]
+    pendingApprovals?: PendingApprovalRow[]
+    missingAccountable?: MissingAccountableRow[]
+  }
+}
+
+// ── Agreements ─────────────────────────────────────────────────────────────
+
+export type RaciAssignment = {
+  agreementRaciId?: Id
+  agreementMeasureRaciId?: Id
+  roleCode: string
+  roleName?: string
+  internalTeamId?: Id | null
+  clientId?: Id | null
+  supplierId?: Id | null
+  notes?: string | null
+}
+
+export type Approval = {
+  agreementApprovalId: Id
+  agreementVersionId: Id
+  approverUserId: Id
+  approvalComment?: string | null
+  actionedAt?: string | null
+  statusCode: string
+  voidedAt?: string | null
+}
+
+export type Measure = {
+  agreementMeasureId: Id
+  agreementVersionId: Id
+  measureCategoryId: Id | null
+  categoryName?: string | null
+  measureName: string
+  measureDescription?: string | null
+  measurementUnitId: Id | null
+  unitName?: string | null
+  unitSymbol?: string | null
+  targetValue?: string | null
+  thresholdValue?: string | null
+  formula?: string | null
+  measurementSource?: string | null
+  measurementFrequencyId: Id | null
+  frequencyName?: string | null
+  reportingPeriod?: string | null
+  sortOrder?: number | null
+  archivedAt?: string | null
+  archivedReason?: string | null
+  raciAssignments?: RaciAssignment[]
+}
+
+export type AgreementVersion = {
+  agreementVersionId: Id
+  versionNumber: number
+  versionTitle: string
+  summaryOfChanges?: string | null
+  documentBody?: string | null
+  documentFormatCode?: string
+  effectiveFrom?: string | null
+  reviewDueDate?: string | null
+  approvalDate?: string | null
+  isCurrent?: boolean | number
+  createdAt?: string
+  updatedAt?: string
+  ownerTeamId?: Id | null
+  statusCode: string
+  services?: { serviceId: Id; serviceName: string }[]
+  raciAssignments?: RaciAssignment[]
+  approvals?: Approval[]
+  measures?: Measure[]
+}
+
+export type Agreement = {
+  agreementId: Id
+  agreementCode: string
+  agreementTitle: string
+  agreementTypeCode: string
+  clientId: Id | null
+  owningTeamId: Id | null
+  currentVersionId?: Id | null
+  createdByUserId?: Id | null
+  archivedAt?: string | null
+}
+
+export type AuditEntry = {
+  auditLogId: Id
+  entityType?: string
+  entityId?: Id
+  actionType?: string
+  changedByUserId?: Id | null
+  changedAt?: string | null
+}
+
+export type AgreementDetail = {
+  agreement: Agreement
+  versions: AgreementVersion[]
+  reviewSchedules?: MasterRow[]
+  audit?: AuditEntry[]
+}
+
+export type DashboardReviews = {
+  dueReviews?: DueReviewRow[]
+  pendingApprovals?: PendingApprovalRow[]
+  missingAccountable?: MissingAccountableRow[]
+  recentlySuperseded?: MasterRow[]
+}
+
+/**
+ * An audit log row. Field names differ between API versions, so the page reads
+ * them defensively; every field is therefore optional and loosely typed.
+ */
+export type AuditRow = MasterRow
+
+export type ListResponse<T> = { items: T[] }

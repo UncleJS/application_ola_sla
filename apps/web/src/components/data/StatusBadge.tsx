@@ -1,17 +1,19 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 UncleJS
 import { cn } from '../../lib/utils'
 
-// Status is conveyed via background/border hue; all text stays text-foreground
-// for high-contrast readability (gray/zinc/slate text classes are forbidden).
+// Status is conveyed by the label text plus a tinted border/background from the theme
+// tokens; the text itself always stays text-foreground for contrast in both themes.
 const STATUS_STYLES: Record<string, string> = {
-  DRAFT: 'bg-white/5 text-foreground border-white/20',
-  ACTIVE: 'bg-green-900 text-foreground border-green-600',
-  APPROVED: 'bg-blue-900 text-foreground border-blue-600',
-  UNDER_REVIEW: 'bg-amber-900 text-foreground border-amber-600',
-  REJECTED: 'bg-red-900 text-foreground border-red-600',
-  RETURNED_FOR_REWORK: 'bg-orange-900 text-foreground border-orange-600',
-  SUPERSEDED: 'bg-purple-900 text-foreground border-purple-600',
-  RETIRED: 'bg-white/5 text-foreground border-white/20',
-  PENDING: 'bg-amber-900 text-foreground border-amber-600',
+  DRAFT: 'bg-muted border-border',
+  ACTIVE: 'bg-primary/15 border-primary',
+  APPROVED: 'bg-info/15 border-info',
+  UNDER_REVIEW: 'bg-warning/15 border-warning',
+  REJECTED: 'bg-danger/15 border-danger',
+  RETURNED_FOR_REWORK: 'bg-warning/15 border-warning border-dashed',
+  SUPERSEDED: 'bg-muted border-border border-dashed',
+  RETIRED: 'bg-muted border-border',
+  PENDING: 'bg-warning/15 border-warning',
 }
 
 interface StatusBadgeProps {
@@ -21,9 +23,9 @@ interface StatusBadgeProps {
 
 export function StatusBadge({ status, className }: StatusBadgeProps) {
   const label = status ?? '—'
-  const style = STATUS_STYLES[label] ?? 'bg-white/5 text-foreground border-white/20'
+  const style = STATUS_STYLES[label] ?? 'bg-muted border-border'
   return (
-    <span className={cn('inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold', style, className)}>
+    <span className={cn('inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold text-foreground', style, className)}>
       {label.replace(/_/g, ' ')}
     </span>
   )

@@ -1,6 +1,12 @@
-import { useState } from 'react'
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 UncleJS
+import { useRef, useState } from 'react'
+import type { Dispatch, FormEvent, SetStateAction } from 'react'
 import { useParams } from 'react-router-dom'
-import { useApp } from '../context/AppContext'
+import { useApp } from '../context/useApp'
+import { useToast } from '../components/feedback/toastContext'
+import { FieldError, FormStatus, RequiredMark } from '../components/ui/FieldError'
+import { fieldA11y, focusFirstInvalid, hasErrors, type FieldErrors } from '../lib/formErrors'
 import { Button } from '../components/ui/Button'
 import { Input } from '../components/ui/Input'
 import { Select } from '../components/ui/Select'
@@ -8,13 +14,14 @@ import { Textarea } from '../components/ui/Textarea'
 import { SlideOver } from '../components/layout/SlideOver'
 import { ConfirmDialog } from '../components/layout/ConfirmDialog'
 import { Pencil, Archive, RotateCcw } from 'lucide-react'
+import type { MasterData, MasterDataKey, MasterRow } from '../lib/types'
 
 // ─── Type definitions ────────────────────────────────────────────────────────
 
 interface ColumnDef {
   key: string
   label: string
-  lookupKey?: string
+  lookupKey?: MasterDataKey
   lookupIdField?: string
   lookupLabelField?: string
 }
@@ -34,7 +41,7 @@ interface FieldDef {
   placeholder?: string
   editPlaceholder?: string
   // for select / select-or-create
-  optionsSource?: string
+  optionsSource?: MasterDataKey
   optionIdField?: string
   optionLabelField?: string
   nullable?: boolean
@@ -49,12 +56,12 @@ interface FieldDef {
 interface EntityConfig {
   title: string
   apiPath: string
-  bootstrapKey: string
+  bootstrapKey: MasterDataKey
   idField: string
   columns: ColumnDef[]
   fields: FieldDef[]
   buildBody: (form: Record<string, string>) => Record<string, unknown>
-  editBuildBody?: (form: Record<string, string>, row: any) => Record<string, unknown>
+  editBuildBody?: (form: Record<string, string>, row: MasterRow) => Record<string, unknown>
 }
 
 // ─── Entity configurations ───────────────────────────────────────────────────
@@ -83,7 +90,7 @@ const ENTITY_CONFIGS: Record<string, EntityConfig> = {
         key: 'password',
         label: 'Password',
         type: 'password',
-        placeholder: 'ChangeMe!2026',
+        required: true,
         editOptional: true,
         editPlaceholder: 'Leave blank to keep current password',
       },
@@ -91,7 +98,7 @@ const ENTITY_CONFIGS: Record<string, EntityConfig> = {
         key: 'confirmPassword',
         label: 'Confirm Password',
         type: 'confirm-password',
-        placeholder: 'Re-enter password',
+        required: true,
         editOptional: true,
         editPlaceholder: 'Re-enter new password (if changing)',
       },
@@ -108,7 +115,8 @@ const ENTITY_CONFIGS: Record<string, EntityConfig> = {
     buildBody: (f) => ({
       fullName: f.fullName,
       emailAddress: f.emailAddress,
-      password: f.password || 'ChangeMe!2026',
+      // No default password: the form requires an explicit, validated one.
+      password: f.password,
       isAdmin: false,
       teamRoleId: f.teamRoleId ? Number(f.teamRoleId) : null,
     }),
@@ -369,78 +377,137 @@ const ENTITY_CONFIGS: Record<string, EntityConfig> = {
 
 // ─── Component ───────────────────────────────────────────────────────────────
 
+
+const MIN_PASSWORD_LENGTH = 12
+
+type FormMode = 'create' | 'edit'
+
+/** Rows of one master data list, read generically by field name. */
+function masterRows(data: MasterData | null | undefined, key: MasterDataKey): MasterRow[] {
+  return (data?.[key] ?? []) as MasterRow[]
+}
+
+function rowLabel(config: EntityConfig, row: MasterRow) {
+  const label = row[config.columns[0]?.key ?? '']
+  return label != null && label !== '' ? String(label) : `#${String(row[config.idField])}`
+}
+
+/** The numeric id of a master data row. */
+function rowId(config: EntityConfig, row: MasterRow) {
+  return Number(row[config.idField])
+}
+
 export function MasterPage() {
   const { entity } = useParams<{ entity: string }>()
-  const { api, bootstrap, reloadBootstrap, setError } = useApp()
+  const { api, bootstrap, reloadBootstrap, isAdmin } = useApp()
+  const { notify } = useToast()
+  const createFormRef = useRef<HTMLFormElement>(null)
+  const editFormRef = useRef<HTMLFormElement>(null)
 
   // Create form state
   const [showCreate, setShowCreate] = useState(false)
   const [createForm, setCreateForm] = useState<Record<string, string>>({})
   const [createBusy, setCreateBusy] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
+  const [createErrors, setCreateErrors] = useState<FieldErrors>({})
 
   // Edit form state
-  const [editRow, setEditRow] = useState<any>(null)
+  const [editRow, setEditRow] = useState<MasterRow | null>(null)
   const [showEdit, setShowEdit] = useState(false)
   const [editForm, setEditForm] = useState<Record<string, string>>({})
   const [editBusy, setEditBusy] = useState(false)
   const [editError, setEditError] = useState<string | null>(null)
+  const [editErrors, setEditErrors] = useState<FieldErrors>({})
 
   // Archive state
-  const [archiveRow, setArchiveRow] = useState<any>(null)
+  const [archiveRow, setArchiveRow] = useState<MasterRow | null>(null)
   const [archiveReason, setArchiveReason] = useState('')
   const [archiveBusy, setArchiveBusy] = useState(false)
 
   // Archived records (restore) state
   const [showArchived, setShowArchived] = useState(false)
-  const [archivedData, setArchivedData] = useState<any>(null)
+  const [archivedData, setArchivedData] = useState<MasterData | null>(null)
   const [archivedBusy, setArchivedBusy] = useState(false)
   const [restoreBusyId, setRestoreBusyId] = useState<number | null>(null)
+  const archivedAbort = useRef<AbortController | null>(null)
 
   // Inline select-or-create mini-form state (shared between create/edit)
   const [inlineCreateField, setInlineCreateField] = useState<string | null>(null)
   const [inlineCreateForm, setInlineCreateForm] = useState<Record<string, string>>({})
   const [inlineCreateBusy, setInlineCreateBusy] = useState(false)
+  const [inlineCreateError, setInlineCreateError] = useState<string | null>(null)
 
   const config = entity ? ENTITY_CONFIGS[entity] : undefined
 
   if (!config) {
     return (
       <div className="py-20 text-center">
-        <p className="text-foreground text-sm">
+        <p className="text-sm text-foreground">
           Unknown entity: <code className="font-mono">{entity}</code>
         </p>
       </div>
     )
   }
 
-  const rows: any[] = bootstrap?.masterData?.[config.bootstrapKey] ?? []
+  const rows = masterRows(bootstrap?.masterData, config.bootstrapKey)
   const singularTitle = config.title.replace(/ies$/, 'y').replace(/s$/, '')
 
   // ── Helpers ──────────────────────────────────────────────────────────────
 
+  /** Blank form. Selects start empty: nullable ones mean "None", required ones show "Select…". */
   function emptyForm(): Record<string, string> {
     const empty: Record<string, string> = {}
-    for (const f of config!.fields) {
-      if ((f.type === 'select' || f.type === 'select-or-create') && f.optionsSource && f.optionIdField) {
-        // Pre-seed the first available option so the visible selection matches state
-        const opts: any[] = bootstrap?.masterData?.[f.optionsSource] ?? []
-        empty[f.key] = opts.length > 0 ? String(opts[0][f.optionIdField]) : ''
-      } else {
-        empty[f.key] = ''
-      }
-    }
+    for (const f of config!.fields) empty[f.key] = ''
     return empty
   }
 
-  function resolveColumn(col: ColumnDef, row: any): string {
+  function resolveColumn(col: ColumnDef, row: MasterRow): string {
     const raw = row[col.key]
-    if (col.lookupKey && col.lookupIdField && col.lookupLabelField) {
-      const list: any[] = bootstrap?.masterData?.[col.lookupKey] ?? []
-      const match = list.find((item) => String(item[col.lookupIdField!]) === String(raw))
-      return match ? (match[col.lookupLabelField!] ?? '—') : raw == null ? '—' : `#${raw}`
+    const { lookupKey, lookupIdField, lookupLabelField } = col
+    if (lookupKey && lookupIdField && lookupLabelField) {
+      const match = masterRows(bootstrap?.masterData, lookupKey).find((item) => String(item[lookupIdField]) === String(raw))
+      if (match) return match[lookupLabelField] == null ? '—' : String(match[lookupLabelField])
+      return raw == null ? '—' : `#${String(raw)}`
     }
-    return raw ?? '—'
+    // Missing fields (e.g. other users' e-mail, hidden from non-admins) show as a dash.
+    return raw == null || raw === '' ? '—' : String(raw)
+  }
+
+  const fieldId = (mode: FormMode, key: string) => `master-${mode}-${key}`
+
+  function isFieldRequired(field: FieldDef, mode: FormMode) {
+    return mode === 'edit' ? Boolean(field.required && !field.editOptional) : Boolean(field.required)
+  }
+
+  /** Client-side checks; keys are the field element ids so errors can be linked and focused. */
+  function validate(form: Record<string, string>, mode: FormMode): FieldErrors {
+    const errors: FieldErrors = {}
+    for (const field of config!.fields) {
+      const value = (form[field.key] ?? '').trim()
+      const id = fieldId(mode, field.key)
+      if (field.type === 'password' || field.type === 'confirm-password') continue
+      if (isFieldRequired(field, mode) && !value) errors[id] = `Enter ${field.label.toLowerCase()}.`
+      else if (field.type === 'email' && value && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) errors[id] = 'Enter a valid email address.'
+    }
+    if (entity === 'users') {
+      const password = form.password ?? ''
+      const confirm = form.confirmPassword ?? ''
+      const changing = mode === 'create' || password !== '' || confirm !== ''
+      if (changing) {
+        if (!password) errors[fieldId(mode, 'password')] = 'Enter a password.'
+        else if (password.length < MIN_PASSWORD_LENGTH) errors[fieldId(mode, 'password')] = `Use at least ${MIN_PASSWORD_LENGTH} characters.`
+        else if (!/[A-Za-z]/.test(password) || !/\d/.test(password)) errors[fieldId(mode, 'password')] = 'Use both letters and numbers.'
+        if (!confirm) errors[fieldId(mode, 'confirmPassword')] = 'Re-enter the password.'
+        else if (password !== confirm) errors[fieldId(mode, 'confirmPassword')] = 'The passwords do not match.'
+      }
+    }
+    return errors
+  }
+
+  function resetInline() {
+    setInlineCreateField(null)
+    setInlineCreateForm({})
+    setInlineCreateError(null)
   }
 
   // ── Create handlers ──────────────────────────────────────────────────────
@@ -448,31 +515,27 @@ export function MasterPage() {
   function openCreate() {
     setCreateForm(emptyForm())
     setCreateError(null)
-    setInlineCreateField(null)
-    setInlineCreateForm({})
+    setCreateErrors({})
+    resetInline()
     setShowCreate(true)
   }
 
-  async function handleCreate(e: React.FormEvent) {
+  async function handleCreate(e: FormEvent) {
     e.preventDefault()
     if (!config) return
-    // Confirm password check (users only)
-    if (entity === 'users') {
-      if (!createForm.password) {
-        setCreateError('Password is required')
-        return
-      }
-      if (createForm.password !== createForm.confirmPassword) {
-        setCreateError('Passwords do not match')
-        return
-      }
+    setCreateError(null)
+    const errors = validate(createForm, 'create')
+    setCreateErrors(errors)
+    if (hasErrors(errors)) {
+      requestAnimationFrame(() => focusFirstInvalid(createFormRef.current))
+      return
     }
     setCreateBusy(true)
-    setCreateError(null)
     try {
       await api.createMaster(config.apiPath, config.buildBody(createForm))
       setShowCreate(false)
       await reloadBootstrap()
+      notify(`${singularTitle} created.`)
     } catch (err) {
       setCreateError((err as Error).message)
     } finally {
@@ -482,44 +545,42 @@ export function MasterPage() {
 
   // ── Edit handlers ────────────────────────────────────────────────────────
 
-  function openEdit(row: any) {
+  function openEdit(row: MasterRow) {
     const pre: Record<string, string> = {}
     for (const f of config!.fields) {
-      // skip confirm-password; skip password for edit (user types if they want to change)
-      if (f.type === 'confirm-password' || f.key === 'password') {
+      // Passwords are never prefilled: type one only to change it.
+      if (f.type === 'confirm-password' || f.type === 'password') {
         pre[f.key] = ''
       } else {
         const v = row[f.key]
         pre[f.key] = v == null ? '' : String(v)
       }
     }
-    pre['confirmPassword'] = ''
     setEditRow(row)
     setEditForm(pre)
     setEditError(null)
-    setInlineCreateField(null)
-    setInlineCreateForm({})
+    setEditErrors({})
+    resetInline()
     setShowEdit(true)
   }
 
-  async function handleEdit(e: React.FormEvent) {
+  async function handleEdit(e: FormEvent) {
     e.preventDefault()
     if (!config || !editRow) return
-    // Password change confirmation check (users only)
-    if (entity === 'users' && editForm.password) {
-      if (editForm.password !== editForm.confirmPassword) {
-        setEditError('Passwords do not match')
-        return
-      }
+    setEditError(null)
+    const errors = validate(editForm, 'edit')
+    setEditErrors(errors)
+    if (hasErrors(errors)) {
+      requestAnimationFrame(() => focusFirstInvalid(editFormRef.current))
+      return
     }
     setEditBusy(true)
-    setEditError(null)
     try {
       const bodyFn = config.editBuildBody ?? config.buildBody
-      const id = editRow[config.idField]
-      await api.updateMaster(config.apiPath, id, bodyFn(editForm, editRow))
+      await api.updateMaster(config.apiPath, rowId(config, editRow), bodyFn(editForm, editRow))
       setShowEdit(false)
       await reloadBootstrap()
+      notify(`${singularTitle} saved.`)
     } catch (err) {
       setEditError((err as Error).message)
     } finally {
@@ -533,13 +594,15 @@ export function MasterPage() {
     if (!config || !archiveRow) return
     setArchiveBusy(true)
     try {
-      const id = archiveRow[config.idField]
-      await api.archiveMaster(config.apiPath, id, archiveReason)
+      await api.archiveMaster(config.apiPath, rowId(config, archiveRow), archiveReason.trim())
+      const label = rowLabel(config, archiveRow)
       setArchiveRow(null)
       setArchiveReason('')
       await reloadBootstrap()
+      if (showArchived) void loadArchived()
+      notify(`${label} archived.`)
     } catch (err) {
-      setError((err as Error).message)
+      notify((err as Error).message, 'error')
     } finally {
       setArchiveBusy(false)
     }
@@ -547,32 +610,41 @@ export function MasterPage() {
 
   // ── Archived list + restore handlers ─────────────────────────────────────
 
+  // /master/archived is admin-only on the server: never call it for other users.
   async function loadArchived() {
+    if (!isAdmin) return
+    archivedAbort.current?.abort()
+    const controller = new AbortController()
+    archivedAbort.current = controller
     setArchivedBusy(true)
     try {
-      setArchivedData(await api.getArchivedMaster())
+      const data = await api.getArchivedMaster(controller.signal)
+      if (!controller.signal.aborted) setArchivedData(data)
     } catch (err) {
-      setError((err as Error).message)
+      if (!controller.signal.aborted) notify((err as Error).message, 'error')
     } finally {
-      setArchivedBusy(false)
+      if (!controller.signal.aborted) setArchivedBusy(false)
     }
   }
 
   function toggleArchived() {
+    if (!isAdmin) return
     const next = !showArchived
     setShowArchived(next)
     if (next) void loadArchived()
+    else archivedAbort.current?.abort()
   }
 
-  async function handleRestore(row: any) {
+  async function handleRestore(row: MasterRow) {
     if (!config) return
-    const id = row[config.idField]
+    const id = rowId(config, row)
     setRestoreBusyId(id)
     try {
       await api.restoreMaster(config.apiPath, id)
       await Promise.all([reloadBootstrap(), loadArchived()])
+      notify(`${rowLabel(config, row)} restored.`)
     } catch (err) {
-      setError((err as Error).message)
+      notify((err as Error).message, 'error')
     } finally {
       setRestoreBusyId(null)
     }
@@ -582,16 +654,15 @@ export function MasterPage() {
 
   async function handleInlineCreate(field: FieldDef, targetSetter: (v: string) => void) {
     if (!field.createApiPath || !field.createBuildBody || !field.createResultIdField) return
+    setInlineCreateError(null)
     setInlineCreateBusy(true)
     try {
       const result = await api.createMaster(field.createApiPath, field.createBuildBody(inlineCreateForm))
       await reloadBootstrap()
-      const newId = result?.[field.createResultIdField]
-      targetSetter(String(newId))
-      setInlineCreateField(null)
-      setInlineCreateForm({})
+      targetSetter(String(result[field.createResultIdField]))
+      resetInline()
     } catch (err) {
-      setError((err as Error).message)
+      setInlineCreateError((err as Error).message)
     } finally {
       setInlineCreateBusy(false)
     }
@@ -602,36 +673,52 @@ export function MasterPage() {
   function renderField(
     field: FieldDef,
     form: Record<string, string>,
-    setForm: React.Dispatch<React.SetStateAction<Record<string, string>>>,
-    isEdit: boolean,
+    setForm: Dispatch<SetStateAction<Record<string, string>>>,
+    mode: FormMode,
+    errors: FieldErrors,
   ) {
+    const id = fieldId(mode, field.key)
     const value = form[field.key] ?? ''
     const onChange = (val: string) => setForm((f) => ({ ...f, [field.key]: val }))
-    const isRequired = isEdit ? (!field.editOptional && field.required) : field.required
-    const placeholder = isEdit ? (field.editPlaceholder ?? field.placeholder) : field.placeholder
+    const required = isFieldRequired(field, mode)
+    const placeholder = mode === 'edit' ? (field.editPlaceholder ?? field.placeholder) : field.placeholder
+    const hintId = field.type === 'password' ? `${id}-hint` : undefined
+    const a11y = fieldA11y(id, errors[id], hintId)
+    const options = field.optionsSource ? masterRows(bootstrap?.masterData, field.optionsSource) : []
 
-    // confirm-password: mirrors password field — render as a plain password input
-    if (field.type === 'confirm-password') {
-      return (
-        <Input
-          type="password"
-          value={value}
-          placeholder={placeholder}
-          required={!isEdit && isRequired}
-          onChange={(e) => onChange(e.target.value)}
-        />
+    let control
+    if (field.type === 'password' || field.type === 'confirm-password') {
+      control = (
+        <>
+          <Input
+            {...a11y}
+            type="password"
+            autoComplete="new-password"
+            value={value}
+            placeholder={placeholder}
+            required={required}
+            onChange={(e) => onChange(e.target.value)}
+          />
+          {field.type === 'password' && (
+            <p id={hintId} className="mt-1 text-xs text-foreground">
+              At least {MIN_PASSWORD_LENGTH} characters, with letters and numbers.
+            </p>
+          )}
+        </>
       )
-    }
-
-    if (field.type === 'select-or-create') {
-      return (
+    } else if (field.type === 'select-or-create') {
+      const inlineOpen = inlineCreateField === field.key
+      control = (
         <div className="space-y-2">
           <Select
-            value={value}
+            {...a11y}
+            value={inlineOpen ? '__new__' : value}
+            required={required}
             onChange={(e) => {
               if (e.target.value === '__new__') {
                 setInlineCreateField(field.key)
                 setInlineCreateForm({})
+                setInlineCreateError(null)
                 onChange('')
               } else {
                 setInlineCreateField(null)
@@ -639,329 +726,279 @@ export function MasterPage() {
               }
             }}
           >
-            {field.nullable && <option value="">— None —</option>}
+            {field.nullable ? <option value="">— None —</option> : <option value="" disabled>— Select —</option>}
             <option value="__new__">＋ {field.createLabel ?? 'Add new…'}</option>
-            {(bootstrap?.masterData?.[field.optionsSource!] ?? []).map((opt: any) => (
-              <option key={opt[field.optionIdField!]} value={String(opt[field.optionIdField!])}>
-                {opt[field.optionLabelField!]}
+            {options.map((opt) => (
+              <option key={String(opt[field.optionIdField!])} value={String(opt[field.optionIdField!])}>
+                {String(opt[field.optionLabelField!] ?? '')}
               </option>
             ))}
           </Select>
 
-          {inlineCreateField === field.key && (
-            <div className="rounded-lg border border-primary/30 bg-background p-3 space-y-3">
-              <p className="text-xs font-semibold text-primary uppercase tracking-wide">
+          {inlineOpen && (
+            <fieldset className="space-y-3 rounded-lg border border-primary bg-background p-3">
+              <legend className="px-1 text-xs font-semibold uppercase tracking-wide text-foreground">
                 {field.createLabel ?? 'New record'}
-              </p>
+              </legend>
               {(field.createFields ?? []).map((cf) => (
-                <label key={cf.key} className="block text-sm text-foreground">
-                  <span className="block mb-1">{cf.label}</span>
+                <div key={cf.key}>
+                  <label htmlFor={`${id}-new-${cf.key}`} className="mb-1 block text-sm text-foreground">{cf.label}</label>
                   <Input
+                    id={`${id}-new-${cf.key}`}
                     value={inlineCreateForm[cf.key] ?? ''}
                     placeholder={cf.placeholder}
-                    onChange={(e) =>
-                      setInlineCreateForm((f) => ({ ...f, [cf.key]: e.target.value }))
-                    }
+                    onChange={(e) => setInlineCreateForm((f) => ({ ...f, [cf.key]: e.target.value }))}
                   />
-                </label>
+                </div>
               ))}
+              <FormStatus message={inlineCreateError} />
               <div className="flex gap-2">
-                <Button
-                  type="button"
-                  disabled={inlineCreateBusy}
-                  onClick={() => handleInlineCreate(field, onChange)}
-                >
+                <Button disabled={inlineCreateBusy} onClick={() => handleInlineCreate(field, onChange)}>
                   {inlineCreateBusy ? 'Creating…' : 'Create'}
                 </Button>
-                <Button
-                  type="button"
-                  className="bg-background-elevated text-foreground"
-                  onClick={() => setInlineCreateField(null)}
-                >
-                  Cancel
-                </Button>
+                <Button variant="secondary" onClick={resetInline}>Cancel</Button>
               </div>
-            </div>
+            </fieldset>
           )}
         </div>
       )
-    }
-
-    if (field.type === 'select') {
-      return (
-        <Select value={value} onChange={(e) => onChange(e.target.value)}>
-          {field.nullable && <option value="">— None —</option>}
-          {(bootstrap?.masterData?.[field.optionsSource!] ?? []).map((opt: any) => (
-            <option key={opt[field.optionIdField!]} value={String(opt[field.optionIdField!])}>
-              {opt[field.optionLabelField!]}
+    } else if (field.type === 'select') {
+      control = (
+        <Select {...a11y} value={value} required={required} onChange={(e) => onChange(e.target.value)}>
+          {field.nullable ? <option value="">— None —</option> : <option value="" disabled>— Select —</option>}
+          {options.map((opt) => (
+            <option key={String(opt[field.optionIdField!])} value={String(opt[field.optionIdField!])}>
+              {String(opt[field.optionLabelField!] ?? '')}
             </option>
           ))}
         </Select>
       )
-    }
-
-    if (field.type === 'textarea') {
-      return (
-        <Textarea
+    } else if (field.type === 'textarea') {
+      control = (
+        <Textarea {...a11y} value={value} placeholder={placeholder} required={required} onChange={(e) => onChange(e.target.value)} />
+      )
+    } else {
+      control = (
+        <Input
+          {...a11y}
+          type={field.type ?? 'text'}
           value={value}
           placeholder={placeholder}
+          required={required}
           onChange={(e) => onChange(e.target.value)}
         />
       )
     }
 
     return (
-      <Input
-        type={field.type ?? 'text'}
-        value={value}
-        placeholder={placeholder}
-        required={isRequired}
-        onChange={(e) => onChange(e.target.value)}
-      />
+      <div key={field.key}>
+        <label htmlFor={id} className="mb-1 block text-sm text-foreground">
+          {field.label}
+          {required && <RequiredMark />}
+          {mode === 'edit' && field.editOptional && <span className="ml-1 text-xs"> (optional)</span>}
+        </label>
+        {control}
+        <FieldError fieldId={id} message={errors[id]} />
+      </div>
     )
   }
 
   // ── Render ───────────────────────────────────────────────────────────────
 
+  const tableLabels = Object.fromEntries(
+    ['#', ...config.columns.map((c) => c.label)].map((label, i) => [`--label-${i + 2}`, `"${label}"`]),
+  )
+  const archivedRows = masterRows(archivedData, config.bootstrapKey)
+
   return (
     <div className="space-y-5">
-      {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <h1 className="text-2xl font-bold text-foreground">{config.title}</h1>
         <div className="flex items-center gap-2">
-          <Button
-            className="bg-background-elevated text-foreground"
-            onClick={toggleArchived}
-          >
-            {showArchived ? 'Hide archived' : 'Show archived'}
-          </Button>
-          <Button onClick={openCreate}>+ New {singularTitle}</Button>
+          {isAdmin && (
+            <Button variant="secondary" aria-expanded={showArchived} aria-controls="master-archived" onClick={toggleArchived}>
+              {showArchived ? 'Hide archived' : 'Show archived'}
+            </Button>
+          )}
+          {isAdmin && <Button onClick={openCreate}>+ New {singularTitle}</Button>}
         </div>
       </div>
+      {!isAdmin && (
+        <p className="text-sm text-foreground">Only administrators can change master data. You can view it here.</p>
+      )}
 
-      {/* Table */}
-      <div className="rounded-xl border border-border bg-background-panel overflow-hidden">
+      <div className="overflow-hidden rounded-xl border border-border bg-background-panel">
         {rows.length === 0 ? (
           <div className="p-8 text-center">
-            <p className="text-sm text-foreground/50">No {config.title.toLowerCase()} yet.</p>
-            <Button className="mt-4" onClick={openCreate}>Create first record</Button>
+            <p className="text-sm text-foreground">No {config.title.toLowerCase()} yet.</p>
+            {isAdmin && <Button className="mt-4" onClick={openCreate}>Create first record</Button>}
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead className="border-b border-border bg-background">
+          <div className="table-wrapper" role="region" aria-labelledby="master-caption" tabIndex={0}>
+            <table className="data-table text-sm">
+              <caption id="master-caption" className="px-4 py-3 text-left font-semibold text-foreground">
+                {config.title} ({rows.length} record{rows.length !== 1 ? 's' : ''})
+              </caption>
+              <thead className="border-b border-border">
                 <tr className="text-left">
-                  <th className="px-4 py-3 font-semibold text-foreground w-14">#</th>
+                  <th scope="col" className="w-14 px-4 py-3 font-semibold text-foreground">#</th>
                   {config.columns.map((col) => (
-                    <th key={col.key} className="px-4 py-3 font-semibold text-foreground">{col.label}</th>
+                    <th key={col.key} scope="col" className="px-4 py-3 font-semibold text-foreground">{col.label}</th>
                   ))}
-                  <th className="px-4 py-3 font-semibold text-foreground w-24 text-right">Actions</th>
+                  {isAdmin && <th scope="col" className="w-24 px-4 py-3 text-right font-semibold text-foreground">Actions</th>}
                 </tr>
               </thead>
               <tbody>
-                {rows.map((row: any, i: number) => (
-                  <tr
-                    key={row[config.idField] ?? i}
-                    className="border-b border-border/30 hover:bg-background-elevated transition"
-                  >
-                    <td className="px-4 py-3 text-foreground/40 text-xs font-mono">{row[config.idField]}</td>
-                    {config.columns.map((col) => (
-                      <td key={col.key} className="px-4 py-3 text-foreground">
-                        {resolveColumn(col, row)}
-                      </td>
-                    ))}
-                    <td className="px-4 py-3 text-right">
-                      <div className="flex items-center justify-end gap-2">
-                        <button
-                          title="Edit"
-                          onClick={() => openEdit(row)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-white/5 border border-white/10 text-foreground hover:bg-white/10 hover:border-white/20 transition-colors"
-                        >
-                          <Pencil size={13} />
-                          Edit
-                        </button>
-                        <button
-                          title="Archive"
-                          onClick={() => { setArchiveRow(row); setArchiveReason('') }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-white/5 border border-white/10 text-foreground hover:bg-red-950/60 hover:border-red-700/50 hover:text-red-400 transition-colors"
-                        >
-                          <Archive size={13} />
-                          Archive
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                {rows.map((row, i) => {
+                  const label = rowLabel(config, row)
+                  return (
+                    <tr key={String(row[config.idField] ?? i)} style={tableLabels} className="border-b border-border hover:bg-background-elevated">
+                      <td className="px-4 py-3 font-mono text-xs text-foreground">{String(row[config.idField])}</td>
+                      {config.columns.map((col) => (
+                        <td key={col.key} className="px-4 py-3 text-foreground">{resolveColumn(col, row)}</td>
+                      ))}
+                      {isAdmin && (
+                        <td className="px-4 py-3 text-right">
+                          <div className="flex items-center justify-end gap-2">
+                            <Button variant="secondary" className="px-3 py-1.5 text-xs" aria-label={`Edit ${label}`} onClick={() => openEdit(row)}>
+                              <Pencil aria-hidden="true" size={13} />
+                              Edit
+                            </Button>
+                            <Button
+                              variant="secondary"
+                              className="px-3 py-1.5 text-xs hover:border-danger"
+                              aria-label={`Archive ${label}`}
+                              onClick={() => { setArchiveRow(row); setArchiveReason('') }}
+                            >
+                              <Archive aria-hidden="true" size={13} />
+                              Archive
+                            </Button>
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>
         )}
       </div>
 
-      <p className="text-xs text-foreground/40">{rows.length} record{rows.length !== 1 ? 's' : ''}</p>
-
-      {/* ── Archived records ─────────────────────────────────────────────── */}
-      {showArchived && (
-        <div className="rounded-xl border border-border bg-background-panel overflow-hidden">
+      {isAdmin && showArchived && (
+        <section id="master-archived" aria-labelledby="master-archived-heading" className="overflow-hidden rounded-xl border border-border bg-background-panel">
           <div className="border-b border-border bg-background px-4 py-3">
-            <h2 className="text-sm font-semibold text-foreground">Archived {config.title.toLowerCase()}</h2>
+            <h2 id="master-archived-heading" className="text-sm font-semibold text-foreground">Archived {config.title.toLowerCase()}</h2>
           </div>
           {archivedBusy ? (
-            <div className="p-8 text-center">
-              <p className="text-sm text-foreground/50">Loading archived records…</p>
-            </div>
-          ) : (() => {
-            const archivedRows: any[] = archivedData?.[config.bootstrapKey] ?? []
-            if (archivedRows.length === 0) {
-              return (
-                <div className="p-8 text-center">
-                  <p className="text-sm text-foreground/50">No archived {config.title.toLowerCase()}.</p>
-                </div>
-              )
-            }
-            return (
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead className="border-b border-border bg-background">
-                    <tr className="text-left">
-                      <th className="px-4 py-3 font-semibold text-foreground w-14">#</th>
-                      {config.columns.map((col) => (
-                        <th key={col.key} className="px-4 py-3 font-semibold text-foreground">{col.label}</th>
-                      ))}
-                      <th className="px-4 py-3 font-semibold text-foreground">Archive Reason</th>
-                      <th className="px-4 py-3 font-semibold text-foreground w-24 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {archivedRows.map((row: any, i: number) => (
-                      <tr
-                        key={row[config.idField] ?? i}
-                        className="border-b border-border/30 hover:bg-background-elevated transition"
-                      >
-                        <td className="px-4 py-3 text-foreground/40 text-xs font-mono">{row[config.idField]}</td>
-                        {config.columns.map((col) => (
-                          <td key={col.key} className="px-4 py-3 text-foreground">
-                            {resolveColumn(col, row)}
-                          </td>
-                        ))}
-                        <td className="px-4 py-3 text-foreground">{row.archivedReason ?? '—'}</td>
-                        <td className="px-4 py-3 text-right">
-                          <button
-                            title="Restore"
-                            disabled={restoreBusyId === row[config.idField]}
-                            onClick={() => handleRestore(row)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-white/5 border border-white/10 text-foreground hover:bg-green-950/60 hover:border-green-700/50 transition-colors disabled:opacity-50"
-                          >
-                            <RotateCcw size={13} />
-                            {restoreBusyId === row[config.idField] ? 'Restoring…' : 'Restore'}
-                          </button>
-                        </td>
-                      </tr>
+            <p role="status" className="p-8 text-center text-sm text-foreground">Loading archived records…</p>
+          ) : archivedRows.length === 0 ? (
+            <p className="p-8 text-center text-sm text-foreground">No archived {config.title.toLowerCase()}.</p>
+          ) : (
+            <div className="table-wrapper" role="region" aria-labelledby="master-archived-heading" tabIndex={0}>
+              <table className="data-table text-sm">
+                <thead className="border-b border-border">
+                  <tr className="text-left">
+                    <th scope="col" className="w-14 px-4 py-3 font-semibold text-foreground">#</th>
+                    {config.columns.map((col) => (
+                      <th key={col.key} scope="col" className="px-4 py-3 font-semibold text-foreground">{col.label}</th>
                     ))}
-                  </tbody>
-                </table>
-              </div>
-            )
-          })()}
-        </div>
+                    <th scope="col" className="px-4 py-3 font-semibold text-foreground">Archive Reason</th>
+                    {isAdmin && <th scope="col" className="w-24 px-4 py-3 text-right font-semibold text-foreground">Actions</th>}
+                  </tr>
+                </thead>
+                <tbody>
+                  {archivedRows.map((row, i) => {
+                    const id = rowId(config, row)
+                    return (
+                      <tr
+                        key={id ?? i}
+                        style={{ ...tableLabels, [`--label-${config.columns.length + 3}`]: '"Archive Reason"' }}
+                        className="border-b border-border hover:bg-background-elevated"
+                      >
+                        <td className="px-4 py-3 font-mono text-xs text-foreground">{id}</td>
+                        {config.columns.map((col) => (
+                          <td key={col.key} className="px-4 py-3 text-foreground">{resolveColumn(col, row)}</td>
+                        ))}
+                        <td className="px-4 py-3 text-foreground">{row.archivedReason == null || row.archivedReason === '' ? '—' : String(row.archivedReason)}</td>
+                        {isAdmin && (
+                          <td className="px-4 py-3 text-right">
+                            <Button
+                              variant="secondary"
+                              className="px-3 py-1.5 text-xs"
+                              aria-label={`Restore ${rowLabel(config, row)}`}
+                              disabled={restoreBusyId === id}
+                              onClick={() => handleRestore(row)}
+                            >
+                              <RotateCcw aria-hidden="true" size={13} />
+                              {restoreBusyId === id ? 'Restoring…' : 'Restore'}
+                            </Button>
+                          </td>
+                        )}
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
       )}
 
-      {/* ── Create SlideOver ─────────────────────────────────────────────── */}
-      <SlideOver open={showCreate} onClose={() => setShowCreate(false)} title={`New ${singularTitle}`}>
-        <form onSubmit={handleCreate} className="space-y-4">
-          {config.fields.map((field) => (
-            <label key={field.key} className="block text-sm text-foreground">
-              <span className="block mb-1">
-                {field.label}
-                {field.required && field.type !== 'confirm-password' && (
-                  <span className="text-red-400 ml-0.5">*</span>
-                )}
-              </span>
-              {renderField(field, createForm, setCreateForm, false)}
-            </label>
-          ))}
+      {isAdmin && (
+        <>
+          <SlideOver open={showCreate} onClose={() => setShowCreate(false)} title={`New ${singularTitle}`}>
+            <form ref={createFormRef} onSubmit={handleCreate} noValidate className="space-y-4">
+              {config.fields.map((field) => renderField(field, createForm, setCreateForm, 'create', createErrors))}
+              <FormStatus message={createError} />
+              <div className="flex gap-3 pt-2">
+                <Button type="submit" disabled={createBusy}>{createBusy ? 'Saving…' : 'Create'}</Button>
+                <Button variant="secondary" onClick={() => setShowCreate(false)}>Cancel</Button>
+              </div>
+            </form>
+          </SlideOver>
 
-          {createError && (
-            <p className="text-sm text-red-400 font-medium">{createError}</p>
-          )}
+          <SlideOver open={showEdit} onClose={() => setShowEdit(false)} title={`Edit ${singularTitle}`}>
+            <form ref={editFormRef} onSubmit={handleEdit} noValidate className="space-y-4">
+              {config.fields.map((field) => renderField(field, editForm, setEditForm, 'edit', editErrors))}
+              <FormStatus message={editError} />
+              <div className="flex gap-3 pt-2">
+                <Button type="submit" disabled={editBusy}>{editBusy ? 'Saving…' : 'Save changes'}</Button>
+                <Button variant="secondary" onClick={() => setShowEdit(false)}>Cancel</Button>
+              </div>
+            </form>
+          </SlideOver>
 
-          <div className="flex gap-3 pt-2">
-            <Button type="submit" disabled={createBusy}>{createBusy ? 'Saving…' : 'Create'}</Button>
-            <Button
-              type="button"
-              className="bg-background-elevated text-foreground"
-              onClick={() => setShowCreate(false)}
-            >
-              Cancel
-            </Button>
-          </div>
-        </form>
-      </SlideOver>
-
-      {/* ── Edit SlideOver ───────────────────────────────────────────────── */}
-      <SlideOver open={showEdit} onClose={() => setShowEdit(false)} title={`Edit ${singularTitle}`}>
-        <form onSubmit={handleEdit} className="space-y-4">
-          {config.fields.map((field) => (
-            <label key={field.key} className="block text-sm text-foreground">
-              <span className="block mb-1">
-                {field.label}
-                {!field.editOptional && field.required && field.type !== 'confirm-password' && (
-                  <span className="text-red-400 ml-0.5">*</span>
-                )}
-                {field.editOptional && (
-                  <span className="ml-1 text-xs text-foreground/40">(optional)</span>
-                )}
-              </span>
-              {renderField(field, editForm, setEditForm, true)}
-            </label>
-          ))}
-
-          {editError && (
-            <p className="text-sm text-red-400 font-medium">{editError}</p>
-          )}
-
-          <div className="flex gap-3 pt-2">
-            <Button type="submit" disabled={editBusy}>{editBusy ? 'Saving…' : 'Save changes'}</Button>
-            <Button
-              type="button"
-              className="bg-background-elevated text-foreground"
-              onClick={() => setShowEdit(false)}
-            >
-              Cancel
-            </Button>
-          </div>
-        </form>
-      </SlideOver>
-
-      {/* ── Archive ConfirmDialog ────────────────────────────────────────── */}
-      <ConfirmDialog
-        open={archiveRow !== null}
-        title={`Archive ${singularTitle}`}
-        danger
-        confirmLabel={archiveBusy ? 'Archiving…' : 'Archive'}
-        message={
-          <div className="space-y-3">
-            <p>
-              Archive <span className="font-semibold text-foreground">
-                {archiveRow ? (
-                  archiveRow[config.columns[0]?.key] ?? `#${archiveRow[config.idField]}`
-                ) : ''}
-              </span>? It will be hidden from all lists immediately.
-            </p>
-            <label className="block text-sm">
-              <span className="block mb-1 text-foreground/70">Reason <span className="text-foreground/40">(optional)</span></span>
-              <input
-                className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-foreground/40 outline-none focus:border-primary"
-                placeholder="e.g. Duplicate, No longer active…"
-                value={archiveReason}
-                onChange={(e) => setArchiveReason(e.target.value)}
-              />
-            </label>
-          </div>
-        }
-        onConfirm={handleArchive}
-        onCancel={() => { setArchiveRow(null); setArchiveReason('') }}
-      />
+          <ConfirmDialog
+            open={archiveRow !== null}
+            title={`Archive ${singularTitle}?`}
+            danger
+            pending={archiveBusy}
+            confirmLabel="Archive"
+            message={
+              <>
+                <p>
+                  Archive <span className="font-semibold">{archiveRow ? rowLabel(config, archiveRow) : ''}</span>? It is
+                  hidden from all lists at once and can be restored from "Show archived".
+                </p>
+                <div className="mt-3">
+                  <label htmlFor="master-archive-reason" className="mb-1 block text-sm text-foreground">
+                    Reason <span className="text-xs">(optional)</span>
+                  </label>
+                  <Input
+                    id="master-archive-reason"
+                    placeholder="e.g. Duplicate, No longer active…"
+                    value={archiveReason}
+                    onChange={(e) => setArchiveReason(e.target.value)}
+                  />
+                </div>
+              </>
+            }
+            onConfirm={handleArchive}
+            onCancel={() => { setArchiveRow(null); setArchiveReason('') }}
+          />
+        </>
+      )}
     </div>
   )
 }

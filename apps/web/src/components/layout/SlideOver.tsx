@@ -1,5 +1,8 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 UncleJS
 import type { ReactNode } from 'react'
-import { useEffect } from 'react'
+import { useEffect, useId, useRef } from 'react'
+import { X } from 'lucide-react'
 import { cn } from '../../lib/utils'
 
 interface SlideOverProps {
@@ -7,44 +10,59 @@ interface SlideOverProps {
   onClose: () => void
   title: string
   children: ReactNode
-  width?: string
+  /** Optional extra classes for the drawer (e.g. a different max width). */
+  className?: string
 }
 
-export function SlideOver({ open, onClose, title, children, width = 'max-w-xl' }: SlideOverProps) {
+/**
+ * Side drawer built on a native <dialog> opened with showModal(). Closed, the dialog is
+ * display:none so nothing inside it is tabbable; Esc fires `cancel`, which we route to
+ * onClose so React state stays the source of truth. Slide-in uses @starting-style
+ * (see dialog.drawer in index.css).
+ */
+export function SlideOver({ open, onClose, title, children, className }: SlideOverProps) {
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const titleId = useId()
+
   useEffect(() => {
-    if (!open) return
-    function handleKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') onClose()
-    }
-    document.addEventListener('keydown', handleKey)
-    return () => document.removeEventListener('keydown', handleKey)
-  }, [open, onClose])
+    const dialog = dialogRef.current
+    if (!dialog) return
+    if (open && !dialog.open) dialog.showModal()
+    else if (!open && dialog.open) dialog.close()
+  }, [open])
 
   return (
-    <>
-      {/* Backdrop */}
-      <div
-        className={cn('fixed inset-0 z-40 bg-black/60 transition-opacity', open ? 'opacity-100' : 'opacity-0 pointer-events-none')}
-        onClick={onClose}
-      />
-      {/* Panel */}
-      <div
-        className={cn(
-          'fixed right-0 top-0 z-50 h-full bg-background-panel border-l border-border shadow-2xl transition-transform duration-300 flex flex-col w-full',
-          width,
-          open ? 'translate-x-0' : 'translate-x-full',
-        )}
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-border px-6 py-4 shrink-0">
-          <h2 className="text-lg font-semibold text-foreground">{title}</h2>
-          <button onClick={onClose} className="text-foreground/70 hover:text-foreground text-xl leading-none">✕</button>
-        </div>
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto px-6 py-5">
-          {children}
-        </div>
+    <dialog
+      ref={dialogRef}
+      className={cn('drawer', className)}
+      aria-labelledby={titleId}
+      onCancel={(event) => {
+        event.preventDefault()
+        onClose()
+      }}
+      onClick={(event) => {
+        // Clicks outside the drawer's box land on the dialog's ::backdrop, which reports
+        // the dialog itself as target; only close when the pointer is outside its rect.
+        if (event.target !== event.currentTarget) return
+        const rect = event.currentTarget.getBoundingClientRect()
+        const inside = event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom
+        if (!inside) onClose()
+      }}
+    >
+      <div className="flex shrink-0 items-center justify-between border-b border-border px-6 py-4">
+        <h2 id={titleId} className="text-lg font-semibold text-foreground">{title}</h2>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label={`Close ${title}`}
+          className="rounded-md p-1 text-foreground hover:bg-muted"
+        >
+          <X aria-hidden="true" className="h-5 w-5" />
+        </button>
       </div>
-    </>
+      <div className="flex-1 overflow-y-auto px-6 py-5">
+        {children}
+      </div>
+    </dialog>
   )
 }

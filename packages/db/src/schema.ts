@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 UncleJS
+
 import {
   bigint,
   date,
@@ -179,9 +182,9 @@ export const agreementVersion = mysqlTable('agreement_version', {
   summaryOfChanges: text('summary_of_changes'),
   documentBody: longtext('document_body'),
   documentFormatId: int('document_format_id').notNull(),
-  effectiveFrom: date('effective_from'),
-  effectiveTo: date('effective_to'),
-  reviewDueDate: date('review_due_date'),
+  effectiveFrom: date('effective_from_UTC', { mode: 'string' }),
+  effectiveTo: date('effective_to_UTC', { mode: 'string' }),
+  reviewDueDate: date('review_due_date_UTC', { mode: 'string' }),
   approvalDate: datetime('approval_date_UTC'),
   approvedByTeamId: int('approved_by_team_id'),   // was approved_by_user_id
   supersedesVersionId: int('supersedes_version_id'),
@@ -228,6 +231,7 @@ export const agreementApproval = mysqlTable('agreement_approval', {
   approvalStatusId: int('approval_status_id').notNull(),
   approvalComment: text('approval_comment'),
   actionedAt: datetime('actioned_at_UTC'),
+  voidedAt: datetime('voided_at_UTC'),
   createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
 })
 
@@ -236,7 +240,7 @@ export const agreementReviewSchedule = mysqlTable('agreement_review_schedule', {
   agreementReviewScheduleId: int('agreement_review_schedule_id').autoincrement().primaryKey(),
   agreementId: int('agreement_id').notNull(),
   reviewFrequencyMonths: int('review_frequency_months').notNull(),
-  nextReviewDate: date('next_review_date').notNull(),
+  nextReviewDate: date('next_review_date_UTC', { mode: 'string' }).notNull(),
   reviewOwnerTeamId: int('review_owner_team_id'),    // was review_owner_user_id
   isActive: tinyint('is_active').default(1).notNull(),
   createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
@@ -314,6 +318,8 @@ export const agreementMeasure = mysqlTable('agreement_measure', {
   sortOrder: int('sort_order').default(0).notNull(),
   createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
   updatedAt: datetime('updated_at_UTC').default(utcNow).notNull(),
+  archivedAt: datetime('archived_at_UTC'),
+  archivedReason: varchar('archived_reason', { length: 255 }),
 })
 
 // ── Measure RACI — teams only, no user assignments ────────────────────────────

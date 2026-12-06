@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 UncleJS
 # logs.sh — View journalctl + podman logs for one or all project services.
 #
 # Usage: scripts/logs.sh [service] [-f|--follow] [-n|--lines N]
@@ -12,7 +14,7 @@
 #   web   →  application-ola-sla-web-dev.service     / container: application-ola-sla-web-dev
 set -euo pipefail
 
-PROJECT_NAME="application-ola-sla"
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 # ── Colours ───────────────────────────────────────────────────────────────────
 RED='\033[0;31m'; CYAN='\033[0;36m'; BOLD='\033[1m'; DIM='\033[2m'; RESET='\033[0m'

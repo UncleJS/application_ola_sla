@@ -1,6 +1,7 @@
 {
   "name": "application-ola-sla",
   "private": true,
+  "license": "AGPL-3.0-or-later",
   "workspaces": [
     "apps/*",
     "packages/*"
@@ -11,6 +12,7 @@
     "build:web": "bun run --cwd apps/web build",
     "typecheck": "bun run --cwd apps/api typecheck && bun run --cwd apps/web typecheck",
     "lint": "bun run --cwd apps/web lint && bun run --cwd apps/api lint",
+    "test": "bun run --cwd apps/api test && bun run --cwd apps/web test",
     "db:init": "bun run --cwd apps/api src/index.ts --init-db"
   },
   "devDependencies": {

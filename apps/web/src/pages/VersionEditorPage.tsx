@@ -1,18 +1,28 @@
-import { useEffect, useState } from 'react'
-import { useParams, useNavigate } from 'react-router-dom'
-import { useApp, useBootstrapMaps } from '../context/AppContext'
-import type { RaciRowDraft } from '../context/AppContext'
-import { assignmentToDraft, draftRowToAssignment } from '../context/AppContext'
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 UncleJS
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import type { FormEvent } from 'react'
+import { Link, useParams } from 'react-router-dom'
+import { ChevronRight } from 'lucide-react'
+import { useApp, useBootstrapMaps } from '../context/useApp'
+import type { RaciRowDraft } from '../lib/raci'
+import { assignmentToDraft, draftRowToAssignment } from '../lib/raci'
 import { RaciBuilder } from '../components/forms/RaciBuilder'
 import { ServiceMultiSelect } from '../components/forms/ServiceMultiSelect'
 import { StatusBadge } from '../components/data/StatusBadge'
 import { ConfirmDialog } from '../components/layout/ConfirmDialog'
+import { useToast } from '../components/feedback/toastContext'
 import { Button } from '../components/ui/Button'
 import { Input } from '../components/ui/Input'
 import { Select } from '../components/ui/Select'
 import { Textarea } from '../components/ui/Textarea'
 import { DateOnlyInput } from '../components/ui/DateOnlyInput'
-import { formatLocalDateTime } from '../lib/format'
+import { FieldError, FormStatus, RequiredMark } from '../components/ui/FieldError'
+import { useUnsavedChangesGuard } from '../hooks/useUnsavedChangesGuard'
+import { ApiError, isAbortError } from '../lib/api'
+import type { Agreement, AgreementVersion, Measure } from '../lib/types'
+import { dateOnlyError, formatDateOnly, toDateOnlyValue } from '../lib/format'
+import { fieldA11y, focusFirstInvalid, hasErrors, type FieldErrors } from '../lib/formErrors'
 
 const emptyMeasureForm = {
   measureCategoryId: '',
@@ -28,32 +38,85 @@ const emptyMeasureForm = {
   sortOrder: '0',
 }
 
+type VersionForm = {
+  versionTitle: string
+  summaryOfChanges: string
+  documentBody: string
+  documentFormatCode: string
+  effectiveFrom: string
+  reviewDueDate: string
+  ownerTeamId: string
+}
+
+function toVersionForm(v: AgreementVersion): VersionForm {
+  return {
+    versionTitle: v.versionTitle ?? '',
+    summaryOfChanges: v.summaryOfChanges ?? '',
+    documentBody: v.documentBody ?? '',
+    documentFormatCode: v.documentFormatCode ?? 'MARKDOWN',
+    effectiveFrom: toDateOnlyValue(v.effectiveFrom),
+    reviewDueDate: toDateOnlyValue(v.reviewDueDate),
+    ownerTeamId: v.ownerTeamId ? String(v.ownerTeamId) : '',
+  }
+}
+
+const serviceIdsOf = (v: AgreementVersion): number[] => (v.services ?? []).map((s) => s.serviceId)
+
+function measureDrafts(list: Measure[]) {
+  const drafts: Record<number, RaciRowDraft[]> = {}
+  for (const m of list) drafts[m.agreementMeasureId] = (m.raciAssignments ?? []).map(assignmentToDraft)
+  return drafts
+}
+
+/** Statuses in which the server accepts content edits (apps/api EDITABLE_STATUSES). */
+const EDITABLE_STATUSES = ['DRAFT', 'UNDER_REVIEW', 'REJECTED']
+
+const DECISION_LABEL = {
+  APPROVED: 'approved',
+  REJECTED: 'rejected',
+  RETURNED_FOR_REWORK: 'returned for rework',
+} as const
+
 export function VersionEditorPage() {
   const { id, versionId } = useParams<{ id: string; versionId: string }>()
-  const { api, bootstrap, setError, reloadBootstrap } = useApp()
-  const navigate = useNavigate()
+  const { api, bootstrap, user, setError, reloadBootstrap } = useApp()
+  const currentUserId: number | undefined = (bootstrap?.currentUser ?? user)?.userAccountId
+  const { notify } = useToast()
+  const versionFormRef = useRef<HTMLFormElement>(null)
+  const measureFormRef = useRef<HTMLFormElement>(null)
 
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [agreement, setAgreement] = useState<any>(null)
-  const [version, setVersion] = useState<any>(null)
-  const [toast, setToast] = useState<string | null>(null)
+  const [agreement, setAgreement] = useState<Agreement | null>(null)
+  const [version, setVersion] = useState<AgreementVersion | null>(null)
+  // effectiveFrom of the agreement's ACTIVE version (another version); a new one may not start earlier.
+  const [activeEffectiveFrom, setActiveEffectiveFrom] = useState('')
 
-  // Version fields
-  const [versionForm, setVersionForm] = useState<any>(null)
+  // Version fields, plus the last saved copy for the dirty check.
+  const [versionForm, setVersionForm] = useState<VersionForm | null>(null)
   const [serviceIds, setServiceIds] = useState<number[]>([])
+  const [savedVersion, setSavedVersion] = useState<{ form: VersionForm; serviceIds: number[] } | null>(null)
 
   // RACI
   const [versionRaci, setVersionRaci] = useState<RaciRowDraft[]>([])
+  const [savedRaci, setSavedRaci] = useState<RaciRowDraft[]>([])
 
   // Measures
-  const [measures, setMeasures] = useState<any[]>([])
+  const [measures, setMeasures] = useState<Measure[]>([])
   const [measureForm, setMeasureForm] = useState(emptyMeasureForm)
+  // What the measure form started from: blank when adding, the measure's values when editing.
+  const [measureBaseline, setMeasureBaseline] = useState(emptyMeasureForm)
+  const [measureErrors, setMeasureErrors] = useState<FieldErrors>({})
+  const [measureFormError, setMeasureFormError] = useState<string | null>(null)
   const [editingMeasureId, setEditingMeasureId] = useState<number | null>(null)
   const [measureRaciDraft, setMeasureRaciDraft] = useState<Record<number, RaciRowDraft[]>>({})
+  const [savedMeasureRaci, setSavedMeasureRaci] = useState<Record<number, RaciRowDraft[]>>({})
+  const [showArchivedMeasures, setShowArchivedMeasures] = useState(false)
+  const [archivedMeasures, setArchivedMeasures] = useState<Measure[]>([])
   const [expandedMeasureId, setExpandedMeasureId] = useState<number | null>(null)
 
-  // Approvers (explicit picker — separate from RACI)
+  // Approvers (explicit picker, separate from RACI)
   const [selectedApproverIds, setSelectedApproverIds] = useState<number[]>([])
 
   // Dialogs
@@ -64,64 +127,149 @@ export function VersionEditorPage() {
   const [approveComment, setApproveComment] = useState('')
 
   const masterData = bootstrap?.masterData ?? {}
+  const numericVersionId = Number(versionId)
 
-  function showToast(msg: string) {
-    setToast(msg)
-    setTimeout(() => setToast(null), 3500)
+  // ── Loading ───────────────────────────────────────────────────────────────
+  /** Fetch the agreement and return this version (or null). */
+  const fetchVersion = useCallback(async (signal?: AbortSignal) => {
+    const detail = await api.getAgreement(Number(id), signal)
+    const v = detail.versions.find((x) => x.agreementVersionId === numericVersionId) ?? null
+    const active = detail.versions.find((x) => x.statusCode === 'ACTIVE' && x.agreementVersionId !== numericVersionId)
+    return { agreement: detail.agreement, version: v, activeEffectiveFrom: toDateOnlyValue(active?.effectiveFrom) }
+  }, [api, id, numericVersionId])
+
+  // Initial load: fills every slice once.
+  useEffect(() => {
+    if (!id || !versionId) return
+    const controller = new AbortController()
+    setLoading(true)
+    setLoadError(null)
+    fetchVersion(controller.signal)
+      .then(({ agreement: a, version: v, activeEffectiveFrom: activeFrom }) => {
+        setAgreement(a)
+        setActiveEffectiveFrom(activeFrom)
+        setVersion(v)
+        if (!v) return
+        const form = toVersionForm(v)
+        setVersionForm(form)
+        setServiceIds(serviceIdsOf(v))
+        setSavedVersion({ form, serviceIds: serviceIdsOf(v) })
+        const raci = (v.raciAssignments ?? []).map(assignmentToDraft)
+        setVersionRaci(raci)
+        setSavedRaci(raci)
+        setMeasures(v.measures ?? [])
+        setMeasureRaciDraft(measureDrafts(v.measures ?? []))
+        setSavedMeasureRaci(measureDrafts(v.measures ?? []))
+      })
+      .catch((e) => {
+        if (isAbortError(e)) return
+        // 403 (agreement outside the user's team) and 404 are shown on the page itself.
+        if (e instanceof ApiError && (e.status === 403 || e.status === 404)) setLoadError(e.message)
+        else setError((e as Error).message)
+      })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => controller.abort()
+  }, [fetchVersion, id, versionId, setError])
+
+  /** Refresh status, approvals and other read-only parts without touching any form being edited. */
+  async function refreshStatus() {
+    const { agreement: a, version: v, activeEffectiveFrom: activeFrom } = await fetchVersion()
+    setAgreement(a)
+    setActiveEffectiveFrom(activeFrom)
+    if (v) setVersion(v)
+    return v
   }
 
-  async function load() {
-    if (!id || !versionId) return
-    setLoading(true)
-    try {
-      const detail = await api.getAgreement(Number(id))
-      const v = detail.versions.find((x: any) => x.agreementVersionId === Number(versionId))
-      if (!v) { setError('Version not found'); return }
-      setAgreement(detail.agreement)
-      setVersion(v)
-      setVersionForm({
-        versionTitle: v.versionTitle ?? '',
-        summaryOfChanges: v.summaryOfChanges ?? '',
-        documentBody: v.documentBody ?? '',
-        documentFormatCode: v.documentFormatCode ?? 'MARKDOWN',
-        effectiveFrom: v.effectiveFrom ? v.effectiveFrom.slice(0, 10) : '',
-        reviewDueDate: v.reviewDueDate ? v.reviewDueDate.slice(0, 10) : '',
-        ownerTeamId: v.ownerTeamId ? String(v.ownerTeamId) : '',
-      })
-      setServiceIds((v.services ?? []).map((s: any) => s.serviceId))
-      setVersionRaci((v.raciAssignments ?? []).map(assignmentToDraft))
-      setMeasures(v.measures ?? [])
-      const mrd: Record<number, RaciRowDraft[]> = {}
-      for (const m of v.measures ?? []) {
-        mrd[m.agreementMeasureId] = (m.raciAssignments ?? []).map(assignmentToDraft)
+  /** Refresh the measure list; keeps unsaved RACI drafts of other measures. */
+  async function refreshMeasures(resetDraftFor?: number) {
+    const { items } = await api.listMeasures(numericVersionId)
+    const list = items ?? []
+    setMeasures(list)
+    const fresh = measureDrafts(list)
+    setSavedMeasureRaci(fresh)
+    setMeasureRaciDraft((current) => {
+      const next: Record<number, RaciRowDraft[]> = {}
+      for (const m of list) {
+        const mid = m.agreementMeasureId
+        next[mid] = mid === resetDraftFor || !(mid in current) ? fresh[mid] : current[mid]
       }
-      setMeasureRaciDraft(mrd)
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setLoading(false)
+      return next
+    })
+    if (showArchivedMeasures) await loadArchivedMeasures()
+  }
+
+  /** Archived measures of this version (the default list leaves them out). */
+  async function loadArchivedMeasures() {
+    const { items } = await api.listMeasures(numericVersionId, undefined, { includeArchived: true })
+    setArchivedMeasures((items ?? []).filter((m) => m.archivedAt))
+  }
+
+  async function toggleArchivedMeasures() {
+    if (showArchivedMeasures) {
+      setShowArchivedMeasures(false)
+      return
+    }
+    try {
+      await loadArchivedMeasures()
+      setShowArchivedMeasures(true)
+    } catch (err) {
+      notify((err as Error).message, 'error')
     }
   }
 
-  useEffect(() => { void load() }, [id, versionId])
+  /** Content edits in UNDER_REVIEW void the current approvals on the server: refresh them. */
+  async function afterContentChange() {
+    if (version?.statusCode === 'UNDER_REVIEW') await refreshStatus()
+  }
+
+  // ── Dirty guard ───────────────────────────────────────────────────────────
+  const versionDirty = useMemo(() => {
+    if (!versionForm || !savedVersion) return false
+    return JSON.stringify(versionForm) !== JSON.stringify(savedVersion.form)
+      || JSON.stringify([...serviceIds].sort()) !== JSON.stringify([...savedVersion.serviceIds].sort())
+  }, [versionForm, serviceIds, savedVersion])
+  const raciDirty = useMemo(() => JSON.stringify(versionRaci) !== JSON.stringify(savedRaci), [versionRaci, savedRaci])
+  const measureDirty = useMemo(() => JSON.stringify(measureForm) !== JSON.stringify(measureBaseline), [measureForm, measureBaseline])
+  const dirtyMeasureRaciIds = useMemo(
+    () => measures
+      .map((m) => m.agreementMeasureId as number)
+      .filter((mid) => JSON.stringify(measureRaciDraft[mid] ?? []) !== JSON.stringify(savedMeasureRaci[mid] ?? [])),
+    [measures, measureRaciDraft, savedMeasureRaci],
+  )
+  const measureRaciDirty = dirtyMeasureRaciIds.length > 0
+  const { guard } = useUnsavedChangesGuard(versionDirty || raciDirty || measureDirty || measureRaciDirty)
 
   // ── Version save ──────────────────────────────────────────────────────────
-  async function saveVersion(e: React.FormEvent) {
+  async function saveVersion(e: FormEvent) {
     e.preventDefault()
     if (!versionForm) return
+    const errors: FieldErrors = {
+      've-effective-from': dateOnlyError(versionForm.effectiveFrom) || undefined,
+      've-review-due': dateOnlyError(versionForm.reviewDueDate) || undefined,
+    }
+    if (hasErrors(errors)) {
+      // checkValidity fires "invalid" on the date fields, which makes them show their own message.
+      versionFormRef.current?.checkValidity()
+      requestAnimationFrame(() => focusFirstInvalid(versionFormRef.current))
+      return
+    }
     setBusy(true)
     try {
-      await api.updateVersion(Number(versionId), {
+      await api.updateVersion(numericVersionId, {
         ...versionForm,
         effectiveFrom: versionForm.effectiveFrom || null,
         reviewDueDate: versionForm.reviewDueDate || null,
         ownerTeamId: versionForm.ownerTeamId ? Number(versionForm.ownerTeamId) : null,
         serviceIds,
       })
-      await reloadBootstrap()
-      showToast('Version saved.')
-    } catch (e) {
-      setError((e as Error).message)
+      // The form already holds what was saved: just move the saved baseline.
+      setSavedVersion({ form: versionForm, serviceIds })
+      setVersion((v) => (v ? { ...v, versionTitle: versionForm.versionTitle, effectiveFrom: versionForm.effectiveFrom || null, reviewDueDate: versionForm.reviewDueDate || null } : v))
+      notify('Version saved.')
+      await afterContentChange()
+      void reloadBootstrap()
+    } catch (err) {
+      notify((err as Error).message, 'error')
     } finally {
       setBusy(false)
     }
@@ -131,11 +279,14 @@ export function VersionEditorPage() {
   async function saveRaci() {
     setBusy(true)
     try {
-      await api.updateRaci(Number(versionId), { assignments: versionRaci.map(draftRowToAssignment) })
-      await load()
-      showToast('RACI saved.')
-    } catch (e) {
-      setError((e as Error).message)
+      await api.updateRaci(numericVersionId, { assignments: versionRaci.map(draftRowToAssignment) })
+      const v = await refreshStatus()
+      const raci = (v?.raciAssignments ?? []).map(assignmentToDraft)
+      setVersionRaci(raci)
+      setSavedRaci(raci)
+      notify('RACI saved.')
+    } catch (err) {
+      notify((err as Error).message, 'error')
     } finally {
       setBusy(false)
     }
@@ -143,38 +294,56 @@ export function VersionEditorPage() {
 
   // ── Status transitions ────────────────────────────────────────────────────
   async function submitForReview() {
-    const hasAccountableTeam = versionRaci.some((r) => r.roleCode === 'A' && r.stakeholderType === 'team' && r.entityId)
-    if (!hasAccountableTeam) {
-      setError('Add at least one Accountable (A) team row to the RACI and save it before submitting for review.')
+    const hasAccountableTeam = savedRaci.some((r) => r.roleCode === 'A' && r.stakeholderType === 'team' && r.entityId)
+    if (!hasAccountableTeam || raciDirty) {
+      setSubmitConfirm(false)
+      notify('Add at least one Accountable (A) team row to the RACI and save it before submitting for review.', 'error')
       return
     }
     if (selectedApproverIds.length === 0) {
-      setError('Select at least one approver before submitting for review.')
+      setSubmitConfirm(false)
+      notify('Select at least one approver before submitting for review.', 'error')
+      return
+    }
+    // The server checks the saved effectiveFrom (422): it is required and may not
+    // be earlier than the ACTIVE version's. Check the same here first.
+    const savedEffectiveFrom = savedVersion?.form.effectiveFrom ?? ''
+    const effectiveFromProblem = versionDirty
+      ? 'Save the version fields before submitting for review.'
+      : !savedEffectiveFrom
+        ? 'Set and save an "Effective from" date before submitting for review.'
+        : activeEffectiveFrom && savedEffectiveFrom < activeEffectiveFrom
+          ? `"Effective from" may not be earlier than the active version's (${activeEffectiveFrom}).`
+          : null
+    if (effectiveFromProblem) {
+      setSubmitConfirm(false)
+      notify(effectiveFromProblem, 'error')
+      if (!versionDirty) requestAnimationFrame(() => document.getElementById('ve-effective-from')?.focus())
       return
     }
     setBusy(true)
     try {
-      await api.transitionStatus(Number(versionId), { statusCode: 'UNDER_REVIEW', approverUserIds: selectedApproverIds })
-      await load()
-      await reloadBootstrap()
-      showToast('Submitted for review.')
-    } catch (e) {
-      setError((e as Error).message)
+      await api.transitionStatus(numericVersionId, { statusCode: 'UNDER_REVIEW', approverUserIds: selectedApproverIds })
+      await refreshStatus()
+      void reloadBootstrap()
+      notify('Submitted for review.')
+    } catch (err) {
+      notify((err as Error).message, 'error')
     } finally {
       setBusy(false)
       setSubmitConfirm(false)
     }
   }
 
-  async function decideApproval(decision: 'APPROVED' | 'REJECTED' | 'RETURNED_FOR_REWORK') {
+  async function decideApproval(decision: keyof typeof DECISION_LABEL) {
     setBusy(true)
     try {
-      await api.decideApproval(Number(versionId), { decision, comment: approveComment || null })
-      await load()
-      await reloadBootstrap()
-      showToast(`Decision recorded: ${decision}`)
-    } catch (e) {
-      setError((e as Error).message)
+      await api.decideApproval(numericVersionId, { decision, comment: approveComment.trim() || null })
+      await refreshStatus()
+      void reloadBootstrap()
+      notify(`Decision recorded: ${DECISION_LABEL[decision]}.`)
+    } catch (err) {
+      notify((err as Error).message, 'error')
     } finally {
       setBusy(false)
       setApproveConfirm(false)
@@ -185,10 +354,12 @@ export function VersionEditorPage() {
   }
 
   // ── Measures ──────────────────────────────────────────────────────────────
-  function startEditMeasure(m: any) {
+  function startEditMeasure(m: Measure) {
     setEditingMeasureId(m.agreementMeasureId)
     setExpandedMeasureId(null)
-    setMeasureForm({
+    setMeasureErrors({})
+    setMeasureFormError(null)
+    const form = {
       measureCategoryId: m.measureCategoryId ? String(m.measureCategoryId) : '',
       measureName: m.measureName ?? '',
       measureDescription: m.measureDescription ?? '',
@@ -200,17 +371,41 @@ export function VersionEditorPage() {
       measurementFrequencyId: m.measurementFrequencyId ? String(m.measurementFrequencyId) : '',
       reportingPeriod: m.reportingPeriod ?? '',
       sortOrder: String(m.sortOrder ?? 0),
+    }
+    setMeasureForm(form)
+    setMeasureBaseline(form)
+    requestAnimationFrame(() => {
+      measureFormRef.current?.scrollIntoView({ block: 'start' })
+      document.getElementById('ve-measure-name')?.focus()
     })
-    window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' })
   }
 
-  async function submitMeasure(e: React.FormEvent) {
+  function cancelMeasureEdit() {
+    setEditingMeasureId(null)
+    setMeasureForm(emptyMeasureForm)
+    setMeasureBaseline(emptyMeasureForm)
+    setMeasureErrors({})
+    setMeasureFormError(null)
+  }
+
+  async function submitMeasure(e: FormEvent) {
     e.preventDefault()
+    setMeasureFormError(null)
+    const errors: FieldErrors = {
+      've-measure-name': measureForm.measureName.trim() ? undefined : 'Enter a measure name.',
+      've-measure-sort': /^-?\d+$/.test(measureForm.sortOrder.trim() || '0') ? undefined : 'Enter a whole number.',
+    }
+    setMeasureErrors(errors)
+    if (hasErrors(errors)) {
+      requestAnimationFrame(() => focusFirstInvalid(measureFormRef.current))
+      return
+    }
     setBusy(true)
+    const wasEditing = editingMeasureId
     try {
       const payload = {
         measureCategoryId: measureForm.measureCategoryId ? Number(measureForm.measureCategoryId) : null,
-        measureName: measureForm.measureName,
+        measureName: measureForm.measureName.trim(),
         measureDescription: measureForm.measureDescription || null,
         measurementUnitId: measureForm.measurementUnitId ? Number(measureForm.measurementUnitId) : null,
         targetValue: measureForm.targetValue || null,
@@ -221,30 +416,50 @@ export function VersionEditorPage() {
         reportingPeriod: measureForm.reportingPeriod || null,
         sortOrder: measureForm.sortOrder ? Number(measureForm.sortOrder) : 0,
       }
-      if (editingMeasureId) {
-        await api.updateMeasure(Number(versionId), editingMeasureId, payload)
+      if (wasEditing) {
+        await api.updateMeasure(numericVersionId, wasEditing, payload)
       } else {
-        await api.createMeasure(Number(versionId), payload)
+        await api.createMeasure(numericVersionId, payload)
       }
       setMeasureForm(emptyMeasureForm)
+      setMeasureBaseline(emptyMeasureForm)
       setEditingMeasureId(null)
-      await load()
-      showToast(editingMeasureId ? 'Measure updated.' : 'Measure added.')
-    } catch (e) {
-      setError((e as Error).message)
+      await refreshMeasures()
+      await afterContentChange()
+      notify(wasEditing ? 'Measure updated.' : 'Measure added.')
+    } catch (err) {
+      setMeasureFormError((err as Error).message)
     } finally {
       setBusy(false)
     }
   }
 
-  async function deleteMeasure(measureId: number) {
+  async function archiveMeasure(measureId: number, reason: string) {
     setBusy(true)
     try {
-      await api.deleteMeasure(Number(versionId), measureId)
-      await load()
-      showToast('Measure removed.')
-    } catch (e) {
-      setError((e as Error).message)
+      await api.archiveMeasure(numericVersionId, measureId, reason)
+      if (editingMeasureId === measureId) cancelMeasureEdit()
+      await refreshMeasures()
+      await afterContentChange()
+      notify('Measure archived.')
+      return true
+    } catch (err) {
+      notify((err as Error).message, 'error')
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function restoreMeasure(measureId: number) {
+    setBusy(true)
+    try {
+      await api.restoreMeasure(numericVersionId, measureId)
+      await refreshMeasures()
+      await afterContentChange()
+      notify('Measure restored.')
+    } catch (err) {
+      notify((err as Error).message, 'error')
     } finally {
       setBusy(false)
     }
@@ -254,11 +469,12 @@ export function VersionEditorPage() {
     const rows = measureRaciDraft[measureId] ?? []
     setBusy(true)
     try {
-      await api.replaceMeasureRaci(Number(versionId), measureId, { assignments: rows.map(draftRowToAssignment) })
-      await load()
-      showToast('Measure RACI saved.')
-    } catch (e) {
-      setError((e as Error).message)
+      await api.replaceMeasureRaci(numericVersionId, measureId, { assignments: rows.map(draftRowToAssignment) })
+      await refreshMeasures(measureId)
+      await afterContentChange()
+      notify('Measure RACI saved.')
+    } catch (err) {
+      notify((err as Error).message, 'error')
     } finally {
       setBusy(false)
     }
@@ -266,147 +482,187 @@ export function VersionEditorPage() {
 
   const { userMap } = useBootstrapMaps()
 
-  if (loading) return <div className="p-8 text-center text-foreground/50">Loading…</div>
-  if (!versionForm || !version) return <div className="p-8 text-center text-foreground/50">Version not found.</div>
+  if (loading) return <p role="status" className="p-8 text-center text-foreground">Loading…</p>
+  if (loadError) {
+    return (
+      <div role="alert" className="mx-auto max-w-lg space-y-3 rounded-xl border border-danger bg-background-panel p-6 text-center text-foreground">
+        <p className="font-semibold">This version can't be shown.</p>
+        <p className="text-sm">{loadError}</p>
+        <Link to="/agreements" className="inline-block text-sm underline underline-offset-2">Back to agreements</Link>
+      </div>
+    )
+  }
+  if (!versionForm || !version) return <p className="p-8 text-center text-foreground">Version not found.</p>
 
-  const canEdit = ['DRAFT', 'REJECTED', 'RETURNED_FOR_REWORK'].includes(version.statusCode)
-  const canSubmit = ['DRAFT', 'REJECTED', 'RETURNED_FOR_REWORK'].includes(version.statusCode)
-  const canDecide = version.statusCode === 'UNDER_REVIEW'
+  const canEdit = EDITABLE_STATUSES.includes(version.statusCode) && !agreement?.archivedAt
+  const underReview = version.statusCode === 'UNDER_REVIEW'
+  const canSubmit = canEdit
+  // Only an assigned approver with an open (pending, non-voided) approval may decide.
+  const canDecide = underReview && currentUserId != null && (version.approvals ?? []).some(
+    (a) => a.approverUserId === currentUserId && a.statusCode === 'PENDING' && !a.voidedAt,
+  )
+  // The server refuses self-approval (422) and archived approvers.
+  const approverCandidates = (masterData.users ?? []).filter(
+    (u) => u.userAccountId !== currentUserId && !u.archivedAt,
+  )
 
   const clientName = bootstrap?.masterData?.clients?.find(
-    (c: any) => c.clientId === agreement?.clientId
+    (c) => c.clientId === agreement?.clientId,
   )?.clientName
+
+  const patchVersion = (updates: Partial<VersionForm>) => setVersionForm((f) => (f ? { ...f, ...updates } : f))
+  const patchMeasure = (updates: Partial<typeof emptyMeasureForm>) => setMeasureForm((f) => ({ ...f, ...updates }))
+  const labelClass = 'block text-sm text-foreground'
+
+  const commentField = (
+    <div className="mt-3">
+      <label htmlFor="ve-decision-comment" className={labelClass}>Comment (optional)</label>
+      <Textarea id="ve-decision-comment" className="mt-1" value={approveComment} onChange={(e) => setApproveComment(e.target.value)} />
+    </div>
+  )
 
   return (
     <div className="space-y-6">
-      {/* Breadcrumb */}
-      <div className="flex flex-wrap items-center gap-2 text-sm text-foreground/60">
-        <button onClick={() => navigate('/agreements')} className="hover:text-foreground">Agreements</button>
-        <span>→</span>
-        <button onClick={() => navigate(`/agreements/${id}`)} className="hover:text-foreground">{agreement?.agreementCode}</button>
-        <span>→</span>
-        <span className="text-foreground">v{version.versionNumber} Editor</span>
-      </div>
+      <nav aria-label="Breadcrumb">
+        <ol className="flex flex-wrap items-center gap-2 text-sm text-foreground">
+          <li><Link to="/agreements" className="underline-offset-2 hover:underline">Agreements</Link></li>
+          <li aria-hidden="true">→</li>
+          <li><Link to={`/agreements/${id}`} className="underline-offset-2 hover:underline">{agreement?.agreementCode}</Link></li>
+          <li aria-hidden="true">→</li>
+          <li><span aria-current="page" className="font-medium">v{version.versionNumber} Editor</span></li>
+        </ol>
+      </nav>
 
-      {/* Page title + status */}
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-xl font-bold text-foreground">{agreement?.agreementCode} · {version.versionTitle}</h1>
         <StatusBadge status={version.statusCode} />
         {clientName && (
-          <span className="text-sm text-foreground/70">Client: <span className="text-foreground font-medium">{clientName}</span></span>
+          <span className="text-sm text-foreground">Client: <span className="font-medium">{clientName}</span></span>
         )}
+        <span className="text-sm text-foreground">
+          Effective <span className="font-mono">{formatDateOnly(version.effectiveFrom)}</span>
+          {' · '}Review due <span className="font-mono">{formatDateOnly(version.reviewDueDate)}</span>
+        </span>
         {!canEdit && (
-          <span className="text-xs text-amber-400">This version is read-only in status {version.statusCode}.</span>
+          <p className="rounded-md border border-warning bg-warning/10 px-2 py-1 text-xs text-foreground">
+            This version is read-only in status {version.statusCode}.
+          </p>
+        )}
+        {canEdit && underReview && (
+          <p role="note" className="rounded-md border border-warning bg-warning/10 px-2 py-1 text-xs text-foreground">
+            This version is under review. Saving any change resets the approvals and asks every approver to decide again.
+          </p>
         )}
       </div>
 
-      {/* ── 3-column editor ─────────────────────────────────────────────────── */}
       <div className="grid gap-5 xl:grid-cols-[1fr_2fr_1fr]">
+        {/* LEFT: version fields. The document body textarea (centre) belongs to this form too. */}
+        <form
+          id="ve-version-form"
+          ref={versionFormRef}
+          onSubmit={saveVersion}
+          noValidate
+          aria-labelledby="ve-version-heading"
+          className="h-fit space-y-4 rounded-xl border border-border bg-background-panel p-5"
+        >
+          <h2 id="ve-version-heading" className="font-semibold text-foreground">Version Fields</h2>
 
-        {/* LEFT — Version fields */}
-        <form onSubmit={saveVersion} className="rounded-xl border border-border bg-background-panel p-5 space-y-4 h-fit">
-          <h2 className="font-semibold text-foreground">Version Fields</h2>
+          <div>
+            <label htmlFor="ve-version-title" className={labelClass}>Version title</label>
+            <Input id="ve-version-title" className="mt-1" value={versionForm.versionTitle} onChange={(e) => patchVersion({ versionTitle: e.target.value })} disabled={!canEdit} />
+          </div>
 
-          <label className="block text-sm text-foreground">
-            Version title
-            <Input className="mt-1" value={versionForm.versionTitle} onChange={(e) => setVersionForm((f: any) => ({ ...f, versionTitle: e.target.value }))} disabled={!canEdit} />
-          </label>
+          <div>
+            <label htmlFor="ve-effective-from" className={labelClass}>Effective from (yyyy-MM-dd)</label>
+            <DateOnlyInput id="ve-effective-from" className="mt-1" value={versionForm.effectiveFrom} onChange={(v) => patchVersion({ effectiveFrom: v })} disabled={!canEdit} />
+          </div>
 
-          <label className="block text-sm text-foreground">
-            Effective from
-            <DateOnlyInput className="mt-1" value={versionForm.effectiveFrom} onChange={(v) => setVersionForm((f: any) => ({ ...f, effectiveFrom: v }))} disabled={!canEdit} />
-          </label>
+          <div>
+            <label htmlFor="ve-review-due" className={labelClass}>Review due (yyyy-MM-dd)</label>
+            <DateOnlyInput id="ve-review-due" className="mt-1" value={versionForm.reviewDueDate} onChange={(v) => patchVersion({ reviewDueDate: v })} disabled={!canEdit} />
+          </div>
 
-          <label className="block text-sm text-foreground">
-            Review due
-            <DateOnlyInput className="mt-1" value={versionForm.reviewDueDate} onChange={(v) => setVersionForm((f: any) => ({ ...f, reviewDueDate: v }))} disabled={!canEdit} />
-          </label>
-
-          <label className="block text-sm text-foreground">
-            Owner Team
-            <Select className="mt-1" value={versionForm.ownerTeamId} onChange={(e) => setVersionForm((f: any) => ({ ...f, ownerTeamId: e.target.value }))} disabled={!canEdit}>
+          <div>
+            <label htmlFor="ve-owner-team" className={labelClass}>Owner Team</label>
+            <Select id="ve-owner-team" className="mt-1" value={versionForm.ownerTeamId} onChange={(e) => patchVersion({ ownerTeamId: e.target.value })} disabled={!canEdit}>
               <option value="">None</option>
-              {(masterData.internalTeams ?? []).map((t: any) => (
+              {(masterData.internalTeams ?? []).map((t) => (
                 <option key={t.internalTeamId} value={t.internalTeamId}>{t.teamName}</option>
               ))}
             </Select>
-          </label>
+          </div>
 
-          <label className="block text-sm text-foreground">
-            Services
+          <div>
+            <span id="ve-services-label" className={labelClass}>Services</span>
             <div className="mt-1">
-              <ServiceMultiSelect value={serviceIds} onChange={setServiceIds} />
+              <ServiceMultiSelect labelledBy="ve-services-label" value={serviceIds} onChange={setServiceIds} disabled={!canEdit} />
             </div>
-          </label>
+          </div>
 
-          <label className="block text-sm text-foreground">
-            Change summary
-            <Textarea className="mt-1" value={versionForm.summaryOfChanges} onChange={(e) => setVersionForm((f: any) => ({ ...f, summaryOfChanges: e.target.value }))} disabled={!canEdit} />
-          </label>
+          <div>
+            <label htmlFor="ve-summary" className={labelClass}>Change summary</label>
+            <Textarea id="ve-summary" className="mt-1" value={versionForm.summaryOfChanges} onChange={(e) => patchVersion({ summaryOfChanges: e.target.value })} disabled={!canEdit} />
+          </div>
 
+          {versionDirty && <p className="text-xs text-foreground">You have unsaved version changes.</p>}
           <Button type="submit" disabled={busy || !canEdit} className="w-full">Save Version</Button>
         </form>
 
-        {/* CENTRE — Document body */}
-        <div className="rounded-xl border border-border bg-background-panel p-5 space-y-3 flex flex-col">
-          <h2 className="font-semibold text-foreground">Document Body (Markdown)</h2>
+        {/* CENTRE: document body */}
+        <div className="flex flex-col space-y-3 rounded-xl border border-border bg-background-panel p-5">
+          <label htmlFor="ve-document-body" className="font-semibold text-foreground">Document Body (Markdown)</label>
           <Textarea
-            className="flex-1 min-h-[480px] font-mono text-xs"
+            id="ve-document-body"
+            form="ve-version-form"
+            aria-describedby="ve-document-body-hint"
+            className="min-h-[480px] flex-1 font-mono text-xs"
             value={versionForm.documentBody}
-            onChange={(e) => setVersionForm((f: any) => ({ ...f, documentBody: e.target.value }))}
+            onChange={(e) => patchVersion({ documentBody: e.target.value })}
             disabled={!canEdit}
           />
-          <p className="text-xs text-foreground/40">Use "Save Version" (left column) to persist document body changes.</p>
+          <p id="ve-document-body-hint" className="text-xs text-foreground">Use "Save Version" (left column) to save document body changes.</p>
         </div>
 
-        {/* RIGHT — RACI + Approvals */}
+        {/* RIGHT: RACI + approvals */}
         <div className="space-y-5">
-          {/* RACI */}
-          <div className="rounded-xl border border-border bg-background-panel p-5 space-y-3">
-            <h2 className="font-semibold text-foreground">Version RACI</h2>
-            <RaciBuilder
-              draft={versionRaci}
-              onChange={setVersionRaci}
-              onSave={saveRaci}
-              busy={busy}
-              canEdit={canEdit}
-            />
-          </div>
+          <section aria-labelledby="ve-raci-heading" className="space-y-3 rounded-xl border border-border bg-background-panel p-5">
+            <h2 id="ve-raci-heading" className="font-semibold text-foreground">Version RACI</h2>
+            <RaciBuilder draft={versionRaci} onChange={setVersionRaci} onSave={saveRaci} busy={busy} canEdit={canEdit} />
+            {raciDirty && <p className="text-xs text-foreground">You have unsaved RACI changes.</p>}
+          </section>
 
-          {/* Approvals / Actions */}
-          <div className="rounded-xl border border-border bg-background-panel p-5 space-y-3">
-            <h2 className="font-semibold text-foreground">Approvals</h2>
+          <section aria-labelledby="ve-approvals-heading" className="space-y-3 rounded-xl border border-border bg-background-panel p-5">
+            <h2 id="ve-approvals-heading" className="font-semibold text-foreground">Approvals</h2>
 
-            {/* Existing approvals */}
             {(version.approvals ?? []).length > 0 && (
-              <div className="space-y-2 pb-2">
-                {(version.approvals ?? []).map((a: any) => (
-                  <div key={a.agreementApprovalId} className="flex items-center justify-between gap-2 text-sm">
-                    <span className="text-foreground">{userMap[a.approverUserId] ?? `user#${a.approverUserId}`}</span>
+              <ul className="space-y-2 pb-2">
+                {(version.approvals ?? []).map((a) => (
+                  <li key={a.agreementApprovalId} className="flex items-center justify-between gap-2 text-sm text-foreground">
+                    <span>{userMap[a.approverUserId] ?? `user#${a.approverUserId}`}</span>
                     <StatusBadge status={a.statusCode} />
-                  </div>
+                  </li>
                 ))}
-              </div>
+              </ul>
             )}
 
-            <div className="space-y-2 border-t border-border/40 pt-3">
+            <div className="space-y-2 border-t border-border pt-3">
               {canSubmit && (
                 <>
-                  {/* Approver picker */}
-                  <div className="space-y-1">
-                    <p className="text-xs text-foreground/70 font-medium">Approvers</p>
-                    <div className="max-h-40 overflow-y-auto rounded border border-border bg-background p-2 space-y-1">
-                      {(masterData.users ?? []).map((u: any) => (
-                        <label key={u.userAccountId} className="flex items-center gap-2 text-sm cursor-pointer hover:text-foreground text-foreground/80">
+                  <fieldset className="space-y-1">
+                    <legend className="text-xs font-medium text-foreground">Approvers<RequiredMark /></legend>
+                    <div className="max-h-40 space-y-1 overflow-y-auto rounded border border-border bg-background p-2">
+                      {approverCandidates.length === 0 && (
+                        <p className="text-xs text-foreground">No other active users can approve this version.</p>
+                      )}
+                      {approverCandidates.map((u) => (
+                        <label key={u.userAccountId} className="flex cursor-pointer items-center gap-2 text-sm text-foreground">
                           <input
                             type="checkbox"
                             className="accent-primary"
                             checked={selectedApproverIds.includes(u.userAccountId)}
                             onChange={(e) =>
                               setSelectedApproverIds((prev) =>
-                                e.target.checked
-                                  ? [...prev, u.userAccountId]
-                                  : prev.filter((id) => id !== u.userAccountId)
+                                e.target.checked ? [...prev, u.userAccountId] : prev.filter((uid) => uid !== u.userAccountId),
                               )
                             }
                           />
@@ -414,158 +670,179 @@ export function VersionEditorPage() {
                         </label>
                       ))}
                     </div>
-                  </div>
+                  </fieldset>
                   <Button className="w-full" disabled={busy} onClick={() => setSubmitConfirm(true)}>
-                    Submit for Review
+                    {underReview ? 'Restart Review' : 'Submit for Review'}
                   </Button>
                 </>
               )}
               {canDecide && (
                 <>
-                  <Button className="w-full bg-green-800 hover:brightness-110" disabled={busy} onClick={() => setApproveConfirm(true)}>
-                    Approve
-                  </Button>
-                  <Button className="w-full bg-orange-800 hover:brightness-110" disabled={busy} onClick={() => setReturnConfirm(true)}>
-                    Return for Rework
-                  </Button>
-                  <Button className="w-full bg-red-800 hover:brightness-110" disabled={busy} onClick={() => setRejectConfirm(true)}>
-                    Reject
-                  </Button>
+                  <Button className="w-full" disabled={busy} onClick={() => setApproveConfirm(true)}>Approve</Button>
+                  <Button variant="secondary" className="w-full" disabled={busy} onClick={() => setReturnConfirm(true)}>Return for Rework</Button>
+                  <Button variant="danger" className="w-full" disabled={busy} onClick={() => setRejectConfirm(true)}>Reject</Button>
                 </>
               )}
               {!canSubmit && !canDecide && (
-                <p className="text-xs text-foreground/50">No workflow actions available in status {version.statusCode}.</p>
+                <p className="text-xs text-foreground">No workflow actions available in status {version.statusCode}.</p>
               )}
             </div>
-          </div>
+          </section>
         </div>
       </div>
 
-      {/* ── Measures ──────────────────────────────────────────────────────────── */}
-      <div className="rounded-xl border border-border bg-background-panel overflow-hidden">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-border">
-          <h2 className="font-semibold text-foreground">Measures ({measures.length})</h2>
+      {/* Measures */}
+      <section aria-labelledby="ve-measures-heading" className="overflow-hidden rounded-xl border border-border bg-background-panel">
+        <div className="flex items-center justify-between border-b border-border px-5 py-4">
+          <h2 id="ve-measures-heading" className="font-semibold text-foreground">Measures ({measures.length})</h2>
+          {canEdit && (
+            <Button variant="secondary" className="px-2.5 py-1.5 text-xs" aria-pressed={showArchivedMeasures} onClick={() => void toggleArchivedMeasures()}>
+              {showArchivedMeasures ? 'Hide archived' : 'Show archived'}
+            </Button>
+          )}
         </div>
-
-        {/* Existing measures */}
-        {measures.length > 0 && (
-          <div className="divide-y divide-border/40">
-            {measures.map((m: any) => (
-              <MeasureRow
-                key={m.agreementMeasureId}
-                measure={m}
-                canEdit={canEdit}
-                busy={busy}
-                expanded={expandedMeasureId === m.agreementMeasureId}
-                onToggle={() => setExpandedMeasureId((v) => v === m.agreementMeasureId ? null : m.agreementMeasureId)}
-                onEdit={() => startEditMeasure(m)}
-                onDelete={() => deleteMeasure(m.agreementMeasureId)}
-                raciDraft={measureRaciDraft[m.agreementMeasureId] ?? []}
-                onRaciChange={(draft) => setMeasureRaciDraft((c) => ({ ...c, [m.agreementMeasureId]: draft }))}
-                onRaciSave={() => saveMeasureRaci(m.agreementMeasureId)}
-              />
-            ))}
-          </div>
+        {measureRaciDirty && (
+          <p className="border-b border-border px-5 py-2 text-xs text-foreground">
+            You have unsaved measure RACI changes ({dirtyMeasureRaciIds.length}).
+          </p>
         )}
 
-        {/* Measure add/edit form */}
+        {measures.length > 0 && (
+          <ul className="divide-y divide-border">
+            {measures.map((m) => (
+              <li key={m.agreementMeasureId}>
+                <MeasureRow
+                  measure={m}
+                  canEdit={canEdit}
+                  busy={busy}
+                  expanded={expandedMeasureId === m.agreementMeasureId}
+                  onToggle={() => setExpandedMeasureId((v) => (v === m.agreementMeasureId ? null : m.agreementMeasureId))}
+                  onEdit={() => startEditMeasure(m)}
+                  onArchive={(reason) => archiveMeasure(m.agreementMeasureId, reason)}
+                  raciDraft={measureRaciDraft[m.agreementMeasureId] ?? []}
+                  onRaciChange={(draft) => setMeasureRaciDraft((c) => ({ ...c, [m.agreementMeasureId]: draft }))}
+                  onRaciSave={() => saveMeasureRaci(m.agreementMeasureId)}
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+
         {canEdit && (
           <div className="border-t border-border px-5 py-5">
-            <h3 className="font-semibold text-foreground mb-4">
+            <h3 id="ve-measure-form-heading" className="mb-4 font-semibold text-foreground">
               {editingMeasureId ? `Edit Measure #${editingMeasureId}` : 'Add Measure'}
             </h3>
-            <form onSubmit={submitMeasure} className="space-y-4">
+            <form ref={measureFormRef} onSubmit={submitMeasure} noValidate aria-labelledby="ve-measure-form-heading" className="scroll-mt-4 space-y-4">
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                <label className="block text-sm text-foreground sm:col-span-2">
-                  Measure name <span className="text-red-400">*</span>
-                  <Input className="mt-1" value={measureForm.measureName} onChange={(e) => setMeasureForm((f) => ({ ...f, measureName: e.target.value }))} required />
-                </label>
-                <label className="block text-sm text-foreground">
-                  Category
-                  <Select className="mt-1" value={measureForm.measureCategoryId} onChange={(e) => setMeasureForm((f) => ({ ...f, measureCategoryId: e.target.value }))}>
+                <div className="sm:col-span-2">
+                  <label htmlFor="ve-measure-name" className={labelClass}>Measure name<RequiredMark /></label>
+                  <Input {...fieldA11y('ve-measure-name', measureErrors['ve-measure-name'])} className="mt-1" required value={measureForm.measureName} onChange={(e) => patchMeasure({ measureName: e.target.value })} />
+                  <FieldError fieldId="ve-measure-name" message={measureErrors['ve-measure-name']} />
+                </div>
+                <div>
+                  <label htmlFor="ve-measure-category" className={labelClass}>Category</label>
+                  <Select id="ve-measure-category" className="mt-1" value={measureForm.measureCategoryId} onChange={(e) => patchMeasure({ measureCategoryId: e.target.value })}>
                     <option value="">None</option>
-                    {(masterData.measureCategories ?? []).map((c: any) => (
+                    {(masterData.measureCategories ?? []).map((c) => (
                       <option key={c.measureCategoryId} value={c.measureCategoryId}>{c.categoryName}</option>
                     ))}
                   </Select>
-                </label>
-                <label className="block text-sm text-foreground">
-                  Target value
-                  <Input className="mt-1" value={measureForm.targetValue} onChange={(e) => setMeasureForm((f) => ({ ...f, targetValue: e.target.value }))} placeholder="e.g. 99.9" />
-                </label>
-                <label className="block text-sm text-foreground">
-                  Threshold value
-                  <Input className="mt-1" value={measureForm.thresholdValue} onChange={(e) => setMeasureForm((f) => ({ ...f, thresholdValue: e.target.value }))} placeholder="e.g. 99.0" />
-                </label>
-                <label className="block text-sm text-foreground">
-                  Unit
-                  <Select className="mt-1" value={measureForm.measurementUnitId} onChange={(e) => setMeasureForm((f) => ({ ...f, measurementUnitId: e.target.value }))}>
+                </div>
+                <div>
+                  <label htmlFor="ve-measure-target" className={labelClass}>Target value</label>
+                  <Input id="ve-measure-target" className="mt-1" value={measureForm.targetValue} onChange={(e) => patchMeasure({ targetValue: e.target.value })} placeholder="e.g. 99.9" />
+                </div>
+                <div>
+                  <label htmlFor="ve-measure-threshold" className={labelClass}>Threshold value</label>
+                  <Input id="ve-measure-threshold" className="mt-1" value={measureForm.thresholdValue} onChange={(e) => patchMeasure({ thresholdValue: e.target.value })} placeholder="e.g. 99.0" />
+                </div>
+                <div>
+                  <label htmlFor="ve-measure-unit" className={labelClass}>Unit</label>
+                  <Select id="ve-measure-unit" className="mt-1" value={measureForm.measurementUnitId} onChange={(e) => patchMeasure({ measurementUnitId: e.target.value })}>
                     <option value="">None</option>
-                    {(masterData.measurementUnits ?? []).map((u: any) => (
+                    {(masterData.measurementUnits ?? []).map((u) => (
                       <option key={u.measurementUnitId} value={u.measurementUnitId}>{u.unitName}{u.unitSymbol ? ` (${u.unitSymbol})` : ''}</option>
                     ))}
                   </Select>
-                </label>
-                <label className="block text-sm text-foreground">
-                  Frequency
-                  <Select className="mt-1" value={measureForm.measurementFrequencyId} onChange={(e) => setMeasureForm((f) => ({ ...f, measurementFrequencyId: e.target.value }))}>
+                </div>
+                <div>
+                  <label htmlFor="ve-measure-frequency" className={labelClass}>Frequency</label>
+                  <Select id="ve-measure-frequency" className="mt-1" value={measureForm.measurementFrequencyId} onChange={(e) => patchMeasure({ measurementFrequencyId: e.target.value })}>
                     <option value="">None</option>
-                    {(masterData.measurementFrequencies ?? []).map((f: any) => (
+                    {(masterData.measurementFrequencies ?? []).map((f) => (
                       <option key={f.measurementFrequencyId} value={f.measurementFrequencyId}>{f.frequencyName}</option>
                     ))}
                   </Select>
-                </label>
-                <label className="block text-sm text-foreground">
-                  Reporting period
-                  <Input className="mt-1" value={measureForm.reportingPeriod} onChange={(e) => setMeasureForm((f) => ({ ...f, reportingPeriod: e.target.value }))} placeholder="e.g. Monthly" />
-                </label>
-                <label className="block text-sm text-foreground">
-                  Sort order
-                  <Input type="number" className="mt-1" value={measureForm.sortOrder} onChange={(e) => setMeasureForm((f) => ({ ...f, sortOrder: e.target.value }))} />
-                </label>
-                <label className="block text-sm text-foreground sm:col-span-2 lg:col-span-3">
-                  Description
-                  <Input className="mt-1" value={measureForm.measureDescription} onChange={(e) => setMeasureForm((f) => ({ ...f, measureDescription: e.target.value }))} />
-                </label>
-                <label className="block text-sm text-foreground sm:col-span-2 lg:col-span-3">
-                  Measurement source
-                  <Input className="mt-1" value={measureForm.measurementSource} onChange={(e) => setMeasureForm((f) => ({ ...f, measurementSource: e.target.value }))} placeholder="e.g. Monitoring dashboard" />
-                </label>
-                <label className="block text-sm text-foreground sm:col-span-2 lg:col-span-3">
-                  Formula
-                  <Textarea className="mt-1 font-mono text-xs" value={measureForm.formula} onChange={(e) => setMeasureForm((f) => ({ ...f, formula: e.target.value }))} placeholder="e.g. (uptime_minutes / total_minutes) * 100" />
-                </label>
+                </div>
+                <div>
+                  <label htmlFor="ve-measure-period" className={labelClass}>Reporting period</label>
+                  <Input id="ve-measure-period" className="mt-1" value={measureForm.reportingPeriod} onChange={(e) => patchMeasure({ reportingPeriod: e.target.value })} placeholder="e.g. Monthly" />
+                </div>
+                <div>
+                  <label htmlFor="ve-measure-sort" className={labelClass}>Sort order</label>
+                  <Input {...fieldA11y('ve-measure-sort', measureErrors['ve-measure-sort'])} inputMode="numeric" className="mt-1" value={measureForm.sortOrder} onChange={(e) => patchMeasure({ sortOrder: e.target.value })} />
+                  <FieldError fieldId="ve-measure-sort" message={measureErrors['ve-measure-sort']} />
+                </div>
+                <div className="sm:col-span-2 lg:col-span-3">
+                  <label htmlFor="ve-measure-description" className={labelClass}>Description</label>
+                  <Input id="ve-measure-description" className="mt-1" value={measureForm.measureDescription} onChange={(e) => patchMeasure({ measureDescription: e.target.value })} />
+                </div>
+                <div className="sm:col-span-2 lg:col-span-3">
+                  <label htmlFor="ve-measure-source" className={labelClass}>Measurement source</label>
+                  <Input id="ve-measure-source" className="mt-1" value={measureForm.measurementSource} onChange={(e) => patchMeasure({ measurementSource: e.target.value })} placeholder="e.g. Monitoring dashboard" />
+                </div>
+                <div className="sm:col-span-2 lg:col-span-3">
+                  <label htmlFor="ve-measure-formula" className={labelClass}>Formula</label>
+                  <Textarea id="ve-measure-formula" className="mt-1 font-mono text-xs" value={measureForm.formula} onChange={(e) => patchMeasure({ formula: e.target.value })} placeholder="e.g. (uptime_minutes / total_minutes) * 100" />
+                </div>
               </div>
+              <FormStatus message={measureFormError} />
               <div className="flex gap-3">
                 <Button type="submit" disabled={busy}>{editingMeasureId ? 'Update Measure' : 'Add Measure'}</Button>
-                {editingMeasureId && (
-                  <button type="button" className="px-3 py-2 rounded-md border border-border bg-background-elevated text-sm text-foreground hover:brightness-110"
-                    onClick={() => { setEditingMeasureId(null); setMeasureForm(emptyMeasureForm) }}>
-                    Cancel
-                  </button>
+                {(editingMeasureId || measureDirty) && (
+                  <Button variant="secondary" onClick={cancelMeasureEdit}>Cancel</Button>
                 )}
               </div>
             </form>
           </div>
         )}
         {!canEdit && measures.length === 0 && (
-          <div className="px-5 py-4 text-sm text-foreground/50">No measures for this version.</div>
+          <p className="px-5 py-4 text-sm text-foreground">No measures for this version.</p>
         )}
-      </div>
 
-      {/* Toast */}
-      {toast && (
-        <div className="fixed bottom-6 right-6 z-50 rounded-lg border border-green-700/60 bg-green-950 px-5 py-3 text-sm text-foreground shadow-xl">
-          ✓ {toast}
-        </div>
-      )}
+        {canEdit && showArchivedMeasures && (
+          <div className="border-t border-border px-5 py-4">
+            <h3 className="mb-2 text-sm font-semibold text-foreground">Archived measures ({archivedMeasures.length})</h3>
+            {archivedMeasures.length === 0 ? (
+              <p className="text-sm text-foreground">No archived measures.</p>
+            ) : (
+              <ul className="divide-y divide-border">
+                {archivedMeasures.map((m) => (
+                  <li key={m.agreementMeasureId} className="flex flex-wrap items-center justify-between gap-3 py-2 text-sm text-foreground">
+                    <span>
+                      <span className="font-medium">{m.measureName}</span>
+                      {m.archivedReason && <span className="ml-2 text-xs">Reason: {m.archivedReason}</span>}
+                    </span>
+                    <Button variant="secondary" className="px-2.5 py-1.5 text-xs" disabled={busy} onClick={() => void restoreMeasure(m.agreementMeasureId)} aria-label={`Restore ${m.measureName}`}>
+                      Restore
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+      </section>
 
-      {/* Dialogs */}
       <ConfirmDialog
         open={submitConfirm}
         title="Submit for review?"
-        message="This will move the version to UNDER_REVIEW and notify the selected approvers. Make sure the RACI is saved first."
-        confirmLabel="Submit for Review"
+        message={underReview
+          ? 'This starts a new review round: the current approvals are voided and the selected approvers are asked to decide.'
+          : 'This moves the version to UNDER_REVIEW and notifies the selected approvers. Save the RACI first.'}
+        confirmLabel={underReview ? 'Restart Review' : 'Submit for Review'}
+        pending={busy}
         onConfirm={submitForReview}
         onCancel={() => setSubmitConfirm(false)}
       />
@@ -573,15 +850,13 @@ export function VersionEditorPage() {
         open={approveConfirm}
         title="Approve this version?"
         message={
-          <div className="space-y-2">
-            <p>Your approval will be recorded. If all approvers approve, the version will move to APPROVED.</p>
-            <label className="block text-sm">
-              Comment (optional)
-              <Textarea className="mt-1" value={approveComment} onChange={(e) => setApproveComment(e.target.value)} />
-            </label>
-          </div>
+          <>
+            <p>Your approval will be recorded. When every approver has approved, the version moves to APPROVED.</p>
+            {commentField}
+          </>
         }
         confirmLabel="Approve"
+        pending={busy}
         onConfirm={() => decideApproval('APPROVED')}
         onCancel={() => { setApproveConfirm(false); setApproveComment('') }}
       />
@@ -589,16 +864,13 @@ export function VersionEditorPage() {
         open={returnConfirm}
         title="Return for rework?"
         message={
-          <div className="space-y-2">
-            <p>The version will be moved to REJECTED and returned to the author for rework.</p>
-            <label className="block text-sm">
-              Comment (optional)
-              <Textarea className="mt-1" value={approveComment} onChange={(e) => setApproveComment(e.target.value)} />
-            </label>
-          </div>
+          <>
+            <p>The review ends and the version goes back to its author (status REJECTED), who can edit it and submit it again.</p>
+            {commentField}
+          </>
         }
         confirmLabel="Return for Rework"
-        danger
+        pending={busy}
         onConfirm={() => decideApproval('RETURNED_FOR_REWORK')}
         onCancel={() => { setReturnConfirm(false); setApproveComment('') }}
       />
@@ -606,101 +878,114 @@ export function VersionEditorPage() {
         open={rejectConfirm}
         title="Reject this version?"
         message={
-          <div className="space-y-2">
-            <p className="text-red-400">This will permanently reject the version. This cannot be undone.</p>
-            <label className="block text-sm">
-              Comment (optional)
-              <Textarea className="mt-1" value={approveComment} onChange={(e) => setApproveComment(e.target.value)} />
-            </label>
-          </div>
+          <>
+            <p>The version moves to REJECTED and this review ends. The author can revise it and submit it for a new review.</p>
+            {commentField}
+          </>
         }
         confirmLabel="Reject"
         danger
+        pending={busy}
         onConfirm={() => decideApproval('REJECTED')}
         onCancel={() => { setRejectConfirm(false); setApproveComment('') }}
       />
+      {guard}
     </div>
   )
 }
 
 // ── Measure row ───────────────────────────────────────────────────────────────
-function MeasureRow({ measure, canEdit, busy, expanded, onToggle, onEdit, onDelete, raciDraft, onRaciChange, onRaciSave }: {
-  measure: any
+function MeasureRow({ measure, canEdit, busy, expanded, onToggle, onEdit, onArchive, raciDraft, onRaciChange, onRaciSave }: {
+  measure: Measure
   canEdit: boolean
   busy: boolean
   expanded: boolean
   onToggle: () => void
   onEdit: () => void
-  onDelete: () => void
+  onArchive: (reason: string) => Promise<boolean>
   raciDraft: RaciRowDraft[]
   onRaciChange: (draft: RaciRowDraft[]) => void
   onRaciSave: () => Promise<void>
 }) {
-  const [deleteConfirm, setDeleteConfirm] = useState(false)
+  const [archiveOpen, setArchiveOpen] = useState(false)
+  const [reason, setReason] = useState('')
+  const raciId = useId()
+  const reasonId = useId()
+
+  async function confirmArchive() {
+    if (await onArchive(reason.trim())) {
+      setArchiveOpen(false)
+      setReason('')
+    }
+  }
 
   return (
     <div className="px-5 py-4">
       <div className="flex flex-wrap items-start gap-4">
-        <button onClick={onToggle} className="text-foreground/40 hover:text-foreground text-sm mt-0.5">
-          {expanded ? '▼' : '▶'}
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={expanded}
+          aria-controls={raciId}
+          aria-label={`RACI for ${measure.measureName}`}
+          className="mt-0.5 rounded p-1 text-foreground hover:bg-muted"
+        >
+          <ChevronRight aria-hidden="true" className={`h-4 w-4 transition-transform ${expanded ? 'rotate-90' : ''}`} />
         </button>
-        <div className="flex-1 min-w-0">
+        <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-semibold text-foreground">{measure.measureName}</span>
+            <h3 className="font-semibold text-foreground">{measure.measureName}</h3>
             {measure.categoryName && (
-              <span className="rounded bg-background px-1.5 py-0.5 text-xs text-foreground/70">{measure.categoryName}</span>
+              <span className="rounded border border-border bg-background px-1.5 py-0.5 text-xs text-foreground">{measure.categoryName}</span>
             )}
-            {measure.frequencyName && (
-              <span className="text-xs text-foreground/60">{measure.frequencyName}</span>
-            )}
+            {measure.frequencyName && <span className="text-xs text-foreground">{measure.frequencyName}</span>}
           </div>
-          <div className="mt-1 flex flex-wrap gap-4 text-xs text-foreground/70">
-            {measure.targetValue && <span>Target: <strong className="text-foreground">{measure.targetValue}</strong>{measure.unitSymbol ? ` ${measure.unitSymbol}` : ''}</span>}
-            {measure.thresholdValue && <span>Threshold: <strong className="text-foreground">{measure.thresholdValue}</strong>{measure.unitSymbol ? ` ${measure.unitSymbol}` : ''}</span>}
+          <div className="mt-1 flex flex-wrap gap-4 text-xs text-foreground">
+            {measure.targetValue && <span>Target: <strong>{measure.targetValue}</strong>{measure.unitSymbol ? ` ${measure.unitSymbol}` : ''}</span>}
+            {measure.thresholdValue && <span>Threshold: <strong>{measure.thresholdValue}</strong>{measure.unitSymbol ? ` ${measure.unitSymbol}` : ''}</span>}
             {measure.reportingPeriod && <span>Period: {measure.reportingPeriod}</span>}
             {measure.measurementSource && <span>Source: {measure.measurementSource}</span>}
           </div>
-          {measure.measureDescription && (
-            <p className="mt-1 text-xs text-foreground/60">{measure.measureDescription}</p>
-          )}
+          {measure.measureDescription && <p className="mt-1 text-xs text-foreground">{measure.measureDescription}</p>}
           {measure.formula && (
-            <div className="mt-1 font-mono text-xs text-foreground/70 bg-background/60 rounded px-2 py-0.5 inline-block">{measure.formula}</div>
+            <code className="mt-1 inline-block rounded bg-background px-2 py-0.5 font-mono text-xs text-foreground">{measure.formula}</code>
           )}
         </div>
         {canEdit && (
-          <div className="flex gap-2 shrink-0">
-            <button onClick={onEdit} className="rounded border border-border bg-background-elevated px-2.5 py-1.5 text-xs text-foreground hover:brightness-110 transition">
+          <div className="flex shrink-0 gap-2">
+            <Button variant="secondary" className="px-2.5 py-1.5 text-xs" onClick={onEdit} aria-label={`Edit ${measure.measureName}`}>
               Edit
-            </button>
-            <button onClick={() => setDeleteConfirm(true)} disabled={busy} className="rounded border border-red-800/50 bg-red-900/30 px-2.5 py-1.5 text-xs text-foreground hover:brightness-110 transition">
-              Remove
-            </button>
+            </Button>
+            <Button variant="secondary" className="border-danger px-2.5 py-1.5 text-xs" onClick={() => setArchiveOpen(true)} disabled={busy} aria-label={`Archive ${measure.measureName}`}>
+              Archive
+            </Button>
           </div>
         )}
       </div>
 
-      {/* Measure RACI */}
-      {expanded && (
-        <div className="mt-4 ml-6 rounded-lg border border-border/40 bg-background/40 p-4 space-y-2">
-          <h4 className="text-xs font-semibold text-foreground">Measure RACI</h4>
-          <RaciBuilder
-            draft={raciDraft}
-            onChange={onRaciChange}
-            onSave={onRaciSave}
-            busy={busy}
-            canEdit={canEdit}
-          />
-        </div>
-      )}
+      <div id={raciId} hidden={!expanded} className="ml-6 mt-4 space-y-2 rounded-lg border border-border bg-background p-4">
+        <h4 className="text-xs font-semibold text-foreground">Measure RACI</h4>
+        {expanded && <RaciBuilder draft={raciDraft} onChange={onRaciChange} onSave={onRaciSave} busy={busy} canEdit={canEdit} />}
+      </div>
 
       <ConfirmDialog
-        open={deleteConfirm}
-        title="Remove measure?"
-        message={`Remove "${measure.measureName}" from this version? This cannot be undone.`}
-        confirmLabel="Remove"
+        open={archiveOpen}
+        title="Archive measure?"
+        message={
+          <>
+            <p>"{measure.measureName}" will be archived and removed from this version. It can be restored later.</p>
+            <div className="mt-3">
+              <label htmlFor={reasonId} className="block text-sm text-foreground">Reason<RequiredMark /></label>
+              <Textarea id={reasonId} className="mt-1" required value={reason} onChange={(e) => setReason(e.target.value)} />
+            </div>
+          </>
+        }
+        confirmLabel="Archive"
         danger
-        onConfirm={() => { setDeleteConfirm(false); onDelete() }}
-        onCancel={() => setDeleteConfirm(false)}
+        pending={busy}
+        confirmDisabled={!reason.trim()}
+        onConfirm={() => void confirmArchive()}
+        onCancel={() => { setArchiveOpen(false); setReason('') }}
       />
     </div>
   )

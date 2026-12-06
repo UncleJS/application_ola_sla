@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 UncleJS
+[Unit]
+Description=application-ola-sla toolbox container
+Requires=application-ola-sla-pod-pod.service
+After=application-ola-sla-pod-pod.service
+
+[Container]
+Image=localhost/application-ola-sla-dev:latest
+ContainerName=application-ola-sla-dev
+Pod=application-ola-sla-pod.pod
+Volume=application-ola-sla-dev.volume:/workspace:Z
+EnvironmentFile=__PROJECT_ROOT__/.env
+WorkingDir=/workspace
+Exec=/usr/bin/env bash /opt/bootstrap/workspace/scripts/start-dev.sh
+Label=io.application-ola-sla.project=application-ola-sla
+# Healthy once the workspace is synced and "bun install" has finished.
+HealthCmd=test -f /workspace/.ready
+HealthInterval=5s
+HealthTimeout=3s
+HealthRetries=3
+HealthStartPeriod=600s
+Notify=healthy
+
+[Service]
+Restart=on-failure
+TimeoutStartSec=900
+
+[Install]
+WantedBy=default.target

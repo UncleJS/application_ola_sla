@@ -1,12 +1,36 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 UncleJS
+
+/**
+ * A precondition checked against information_schema (or a probe query) before
+ * a guarded migration step runs. Every guard of a step must hold.
+ */
+export type MigrationGuard =
+  | { kind: 'columnExists' | 'columnMissing'; table: string; column: string }
+  | { kind: 'tableExists' | 'tableMissing'; table: string }
+  | { kind: 'constraintExists' | 'constraintMissing'; table: string; constraint: string }
+  | { kind: 'indexExists' | 'indexMissing'; table: string; index: string }
+  /** FK exists and its ON DELETE rule differs from deleteRule (e.g. 'RESTRICT'). */
+  | { kind: 'fkDeleteRuleIsNot'; table: string; constraint: string; deleteRule: string }
+  /** Probe query returns no rows. */
+  | { kind: 'noRows'; sql: string }
+
 /**
  * A migration step is either a plain SQL string (always executed, must be
- * idempotent via IF [NOT] EXISTS / INSERT IGNORE) or a guarded step:
+ * idempotent by itself via IF [NOT] EXISTS / INSERT IGNORE / CREATE OR REPLACE)
+ * or a guarded step that runs only when all its guards hold:
  *
  * - `onlyIfColumnExists` — run only while the legacy column is still present.
  *   Used for one-time schema-evolution steps so they become true no-ops once
  *   applied, instead of relying on error suppression.
- * - `skipIfRowsExist` — skip when the probe query returns at least one row.
- *   Used to avoid creating a unique index over pre-existing duplicate data.
+ * - `skipIfRowsExist` — skip (with a warning) when the probe query returns at
+ *   least one row. Used to avoid creating a unique index over duplicate data.
+ * - `when` — any further information_schema guards (constraint/index/table/
+ *   column existence, FK delete rule).
+ * - `logAffected` — a data-repair step: when it changes rows, the runner logs
+ *   this label with the number of affected rows.
+ *
+ * The runner never suppresses SQL errors: a failing step aborts startup.
  */
 export type MigrationStep =
   | string
@@ -14,7 +38,13 @@ export type MigrationStep =
       sql: string
       onlyIfColumnExists?: { table: string; column: string }
       skipIfRowsExist?: string
+      when?: MigrationGuard[]
+      logAffected?: string
     }
+
+const fkMissing = (table: string, constraint: string): MigrationGuard[] => [
+  { kind: 'constraintMissing', table, constraint },
+]
 
 export const migrationStatements: MigrationStep[] = [
   // ── Lookup tables ───────────────────────────────────────────────────────────
@@ -173,9 +203,9 @@ export const migrationStatements: MigrationStep[] = [
     summary_of_changes TEXT NULL,
     document_body LONGTEXT NULL,
     document_format_id INT NOT NULL,
-    effective_from DATE NULL,
-    effective_to DATE NULL,
-    review_due_date DATE NULL,
+    effective_from_UTC DATE NULL,
+    effective_to_UTC DATE NULL,
+    review_due_date_UTC DATE NULL,
     approval_date_UTC DATETIME NULL,
     approved_by_team_id INT NULL,
     supersedes_version_id INT NULL,
@@ -194,7 +224,10 @@ export const migrationStatements: MigrationStep[] = [
     CONSTRAINT fk_agreement_version_supersedes FOREIGN KEY (supersedes_version_id) REFERENCES agreement_version(agreement_version_id),
     CONSTRAINT fk_agreement_version_created_by FOREIGN KEY (created_by_user_id) REFERENCES user_account(user_account_id)
   )`,
-  `ALTER TABLE agreement ADD CONSTRAINT fk_agreement_current_version FOREIGN KEY (current_version_id) REFERENCES agreement_version(agreement_version_id)`,
+  {
+    sql: `ALTER TABLE agreement ADD CONSTRAINT fk_agreement_current_version FOREIGN KEY (current_version_id) REFERENCES agreement_version(agreement_version_id)`,
+    when: fkMissing('agreement', 'fk_agreement_current_version'),
+  },
   `CREATE TABLE IF NOT EXISTS agreement_service (
     agreement_version_id INT NOT NULL,
     service_id INT NOT NULL,
@@ -239,6 +272,7 @@ export const migrationStatements: MigrationStep[] = [
     approval_status_id INT NOT NULL,
     approval_comment TEXT NULL,
     actioned_at_UTC DATETIME NULL,
+    voided_at_UTC DATETIME NULL,
     created_at_UTC DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT fk_agreement_approval_version FOREIGN KEY (agreement_version_id) REFERENCES agreement_version(agreement_version_id) ON DELETE CASCADE,
     CONSTRAINT fk_agreement_approval_user FOREIGN KEY (approver_user_id) REFERENCES user_account(user_account_id),
@@ -248,7 +282,7 @@ export const migrationStatements: MigrationStep[] = [
     agreement_review_schedule_id INT AUTO_INCREMENT PRIMARY KEY,
     agreement_id INT NOT NULL,
     review_frequency_months INT NOT NULL,
-    next_review_date DATE NOT NULL,
+    next_review_date_UTC DATE NOT NULL,
     review_owner_team_id INT NULL,
     is_active TINYINT(1) NOT NULL DEFAULT 1,
     created_at_UTC DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -332,8 +366,11 @@ export const migrationStatements: MigrationStep[] = [
     sort_order INT NOT NULL DEFAULT 0,
     created_at_UTC DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at_UTC DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    archived_at_UTC DATETIME NULL,
+    archived_reason VARCHAR(255) NULL,
+    measure_name_active VARCHAR(255) GENERATED ALWAYS AS (CASE WHEN archived_at_UTC IS NULL THEN measure_name ELSE NULL END) STORED,
     INDEX idx_agreement_measure_version (agreement_version_id),
-    UNIQUE KEY uq_measure_name_per_version (agreement_version_id, measure_name),
+    UNIQUE KEY uq_measure_name_active_per_version (agreement_version_id, measure_name_active),
     CONSTRAINT fk_agreement_measure_version FOREIGN KEY (agreement_version_id) REFERENCES agreement_version(agreement_version_id) ON DELETE CASCADE,
     CONSTRAINT fk_agreement_measure_category FOREIGN KEY (measure_category_id) REFERENCES measure_category(measure_category_id),
     CONSTRAINT fk_agreement_measure_unit FOREIGN KEY (measurement_unit_id) REFERENCES measurement_unit(measurement_unit_id),
@@ -362,7 +399,7 @@ export const migrationStatements: MigrationStep[] = [
     changed_by_user_id INT NULL,
     changed_at_UTC DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     INDEX idx_measure_history_measure (agreement_measure_id),
-    CONSTRAINT fk_measure_history_measure FOREIGN KEY (agreement_measure_id) REFERENCES agreement_measure(agreement_measure_id) ON DELETE CASCADE,
+    CONSTRAINT fk_measure_history_measure FOREIGN KEY (agreement_measure_id) REFERENCES agreement_measure(agreement_measure_id) ON DELETE RESTRICT,
     CONSTRAINT fk_measure_history_user FOREIGN KEY (changed_by_user_id) REFERENCES user_account(user_account_id)
   )`,
 
@@ -390,11 +427,17 @@ export const migrationStatements: MigrationStep[] = [
   `ALTER TABLE agreement_raci DROP FOREIGN KEY IF EXISTS fk_agreement_raci_customer`,
   `ALTER TABLE agreement_measure_raci DROP FOREIGN KEY IF EXISTS fk_measure_raci_org`,
   `ALTER TABLE agreement_measure_raci DROP FOREIGN KEY IF EXISTS fk_measure_raci_customer`,
-  // 2. Rename customer_id → client_id in all tables
-  `ALTER TABLE agreement CHANGE COLUMN IF EXISTS customer_id client_id INT NULL`,
-  `ALTER TABLE agreement_party CHANGE COLUMN IF EXISTS customer_id client_id INT NULL`,
-  `ALTER TABLE agreement_raci CHANGE COLUMN IF EXISTS customer_id client_id INT NULL`,
-  `ALTER TABLE agreement_measure_raci CHANGE COLUMN IF EXISTS customer_id client_id INT NULL`,
+  // 2. Rename customer_id → client_id in all tables — only while the legacy
+  //    column exists and the new one does not (never clobbers client_id).
+  ...(['agreement', 'agreement_party', 'agreement_raci', 'agreement_measure_raci'] as const).map(
+    (table): MigrationStep => ({
+      sql: `ALTER TABLE ${table} CHANGE COLUMN customer_id client_id INT NULL`,
+      when: [
+        { kind: 'columnExists', table, column: 'customer_id' },
+        { kind: 'columnMissing', table, column: 'client_id' },
+      ],
+    }),
+  ),
   // 3. Drop old organisation_id columns
   `ALTER TABLE agreement_party DROP COLUMN IF EXISTS organisation_id`,
   `ALTER TABLE agreement_raci DROP COLUMN IF EXISTS organisation_id`,
@@ -402,9 +445,19 @@ export const migrationStatements: MigrationStep[] = [
   `ALTER TABLE supplier DROP COLUMN IF EXISTS organisation_id`,
   // 4. Add supplier_type if not yet present
   `ALTER TABLE supplier ADD COLUMN IF NOT EXISTS supplier_type VARCHAR(100) NULL`,
-  // 5. Drop old tables (order matters — customer before organisation)
-  `DROP TABLE IF EXISTS customer`,
-  `DROP TABLE IF EXISTS organisation`,
+  // 5. Drop old tables (order matters — customer before organisation). Only
+  //    dropped when empty: legacy rows are never discarded silently (archive-
+  //    only policy); a non-empty legacy table is kept and logged for review.
+  {
+    sql: `DROP TABLE customer`,
+    when: [{ kind: 'tableExists', table: 'customer' }],
+    skipIfRowsExist: `SELECT 1 FROM customer LIMIT 1`,
+  },
+  {
+    sql: `DROP TABLE organisation`,
+    when: [{ kind: 'tableExists', table: 'organisation' }, { kind: 'tableMissing', table: 'customer' }],
+    skipIfRowsExist: `SELECT 1 FROM organisation LIMIT 1`,
+  },
 
   // ── Schema evolution: RACI & ownership redesign ───────────────────────────
   `INSERT IGNORE INTO team_role (role_code, role_name, sort_order) VALUES
@@ -416,13 +469,17 @@ export const migrationStatements: MigrationStep[] = [
 
   // Add bu_id to internal_team (nullable; enforce via UI/API for new records)
   `ALTER TABLE internal_team ADD COLUMN IF NOT EXISTS bu_id INT NULL`,
-  `ALTER TABLE internal_team DROP FOREIGN KEY IF EXISTS fk_team_bu`,
-  `ALTER TABLE internal_team ADD CONSTRAINT fk_team_bu FOREIGN KEY (bu_id) REFERENCES business_unit(bu_id)`,
+  {
+    sql: `ALTER TABLE internal_team ADD CONSTRAINT fk_team_bu FOREIGN KEY (bu_id) REFERENCES business_unit(bu_id)`,
+    when: fkMissing('internal_team', 'fk_team_bu'),
+  },
 
   // Add team_role_id to user_account
   `ALTER TABLE user_account ADD COLUMN IF NOT EXISTS team_role_id INT NULL`,
-  `ALTER TABLE user_account DROP FOREIGN KEY IF EXISTS fk_user_team_role`,
-  `ALTER TABLE user_account ADD CONSTRAINT fk_user_team_role FOREIGN KEY (team_role_id) REFERENCES team_role(team_role_id)`,
+  {
+    sql: `ALTER TABLE user_account ADD CONSTRAINT fk_user_team_role FOREIGN KEY (team_role_id) REFERENCES team_role(team_role_id)`,
+    when: fkMissing('user_account', 'fk_user_team_role'),
+  },
 
   // Migrate existing agreement_raci: copy user's team into internal_team_id where blank,
   // then drop the user column. Guarded so they never run once the column is gone.
@@ -452,16 +509,22 @@ export const migrationStatements: MigrationStep[] = [
   `ALTER TABLE agreement_version DROP FOREIGN KEY IF EXISTS fk_agreement_version_approved_by`,
   `ALTER TABLE agreement_version CHANGE COLUMN IF EXISTS owner_user_id owner_team_id INT NULL`,
   `ALTER TABLE agreement_version CHANGE COLUMN IF EXISTS approved_by_user_id approved_by_team_id INT NULL`,
-  `ALTER TABLE agreement_version DROP FOREIGN KEY IF EXISTS fk_agreement_version_owner_team`,
-  `ALTER TABLE agreement_version ADD CONSTRAINT fk_agreement_version_owner_team FOREIGN KEY (owner_team_id) REFERENCES internal_team(internal_team_id)`,
-  `ALTER TABLE agreement_version DROP FOREIGN KEY IF EXISTS fk_agreement_version_approved_by_team`,
-  `ALTER TABLE agreement_version ADD CONSTRAINT fk_agreement_version_approved_by_team FOREIGN KEY (approved_by_team_id) REFERENCES internal_team(internal_team_id)`,
+  {
+    sql: `ALTER TABLE agreement_version ADD CONSTRAINT fk_agreement_version_owner_team FOREIGN KEY (owner_team_id) REFERENCES internal_team(internal_team_id)`,
+    when: fkMissing('agreement_version', 'fk_agreement_version_owner_team'),
+  },
+  {
+    sql: `ALTER TABLE agreement_version ADD CONSTRAINT fk_agreement_version_approved_by_team FOREIGN KEY (approved_by_team_id) REFERENCES internal_team(internal_team_id)`,
+    when: fkMissing('agreement_version', 'fk_agreement_version_approved_by_team'),
+  },
 
   // agreement_review_schedule: rename review_owner_user_id → review_owner_team_id
   `ALTER TABLE agreement_review_schedule DROP FOREIGN KEY IF EXISTS fk_review_schedule_owner`,
   `ALTER TABLE agreement_review_schedule CHANGE COLUMN IF EXISTS review_owner_user_id review_owner_team_id INT NULL`,
-  `ALTER TABLE agreement_review_schedule DROP FOREIGN KEY IF EXISTS fk_review_schedule_owner_team`,
-  `ALTER TABLE agreement_review_schedule ADD CONSTRAINT fk_review_schedule_owner_team FOREIGN KEY (review_owner_team_id) REFERENCES internal_team(internal_team_id)`,
+  {
+    sql: `ALTER TABLE agreement_review_schedule ADD CONSTRAINT fk_review_schedule_owner_team FOREIGN KEY (review_owner_team_id) REFERENCES internal_team(internal_team_id)`,
+    when: fkMissing('agreement_review_schedule', 'fk_review_schedule_owner_team'),
+  },
 
   // ── Schema evolution: *_UTC datetime column naming standard ───────────────
   // Tables whose archived_at feeds a STORED generated column must drop the
@@ -578,14 +641,82 @@ export const migrationStatements: MigrationStep[] = [
   `ALTER TABLE agreement_measure_raci CHANGE COLUMN IF EXISTS created_at created_at_UTC DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP`,
   `ALTER TABLE agreement_measure_history CHANGE COLUMN IF EXISTS changed_at changed_at_UTC DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP`,
 
-  // Unique measure name per version for pre-existing DBs. Skipped when
-  // duplicate names already exist — those must be resolved manually first.
+  // ── Approvals: void instead of delete ─────────────────────────────────────
+  // A voided approval belongs to an earlier review round (resubmitted, withdrawn,
+  // or content edited during review). It stays as history but no longer counts.
+  `ALTER TABLE agreement_approval ADD COLUMN IF NOT EXISTS voided_at_UTC DATETIME NULL`,
+
+  // ── Measures: archive instead of delete ───────────────────────────────────
+  `ALTER TABLE agreement_measure ADD COLUMN IF NOT EXISTS archived_at_UTC DATETIME NULL`,
+  `ALTER TABLE agreement_measure ADD COLUMN IF NOT EXISTS archived_reason VARCHAR(255) NULL`,
+  `ALTER TABLE agreement_measure ADD COLUMN IF NOT EXISTS measure_name_active VARCHAR(255) GENERATED ALWAYS AS (CASE WHEN archived_at_UTC IS NULL THEN measure_name ELSE NULL END) STORED`,
+  // Unique active measure name per version (archived rows may repeat a name).
+  // Before the index is created, duplicate active names (possible only when
+  // neither unique key existed) are made unique: the lowest id keeps its name,
+  // the others get a " (duplicate #<id>)" suffix. The runner logs the rows it
+  // renamed. If duplicates still remain, creating the index fails and startup
+  // stops (never skipped silently).
   {
-    sql: `CREATE UNIQUE INDEX IF NOT EXISTS uq_measure_name_per_version ON agreement_measure (agreement_version_id, measure_name)`,
-    skipIfRowsExist: `SELECT 1 FROM agreement_measure GROUP BY agreement_version_id, measure_name HAVING COUNT(*) > 1 LIMIT 1`,
+    sql: `UPDATE agreement_measure am
+      INNER JOIN (
+        SELECT agreement_version_id, measure_name_active, MIN(agreement_measure_id) AS keep_id
+          FROM agreement_measure
+         WHERE measure_name_active IS NOT NULL
+         GROUP BY agreement_version_id, measure_name_active
+        HAVING COUNT(*) > 1
+      ) dup ON dup.agreement_version_id = am.agreement_version_id
+           AND dup.measure_name_active = am.measure_name_active
+           AND am.agreement_measure_id <> dup.keep_id
+      SET am.measure_name = CONCAT(LEFT(am.measure_name, 220), ' (duplicate #', am.agreement_measure_id, ')')`,
+    when: [{ kind: 'indexMissing', table: 'agreement_measure', index: 'uq_measure_name_active_per_version' }],
+    logAffected: 'renamed agreement_measure rows with duplicate active names per version',
+  },
+  {
+    sql: `CREATE UNIQUE INDEX uq_measure_name_active_per_version ON agreement_measure (agreement_version_id, measure_name_active)`,
+    when: [{ kind: 'indexMissing', table: 'agreement_measure', index: 'uq_measure_name_active_per_version' }],
+  },
+  // The old all-rows unique key would block re-creating an archived name.
+  {
+    sql: `DROP INDEX uq_measure_name_per_version ON agreement_measure`,
+    when: [
+      { kind: 'indexExists', table: 'agreement_measure', index: 'uq_measure_name_per_version' },
+      { kind: 'indexExists', table: 'agreement_measure', index: 'uq_measure_name_active_per_version' },
+    ],
+  },
+  // Measure history must survive its measure: CASCADE → RESTRICT. Two guarded
+  // steps (drop only while the rule is still wrong, add only while missing),
+  // so a crash between them is repaired on the next start.
+  {
+    sql: `ALTER TABLE agreement_measure_history DROP FOREIGN KEY fk_measure_history_measure`,
+    when: [{ kind: 'fkDeleteRuleIsNot', table: 'agreement_measure_history', constraint: 'fk_measure_history_measure', deleteRule: 'RESTRICT' }],
+  },
+  {
+    sql: `ALTER TABLE agreement_measure_history ADD CONSTRAINT fk_measure_history_measure FOREIGN KEY (agreement_measure_id) REFERENCES agreement_measure(agreement_measure_id) ON DELETE RESTRICT`,
+    when: fkMissing('agreement_measure_history', 'fk_measure_history_measure'),
   },
 
+  // ── Date-only columns get the *_UTC suffix (UTC calendar dates) ────────────
+  // Renamed in place (data kept) only while the old column exists and the new
+  // one does not; a no-op on fresh installs and on re-runs. Must run before the
+  // views below, which reference the new names.
+  ...([
+    ['agreement_version', 'effective_from', 'effective_from_UTC'],
+    ['agreement_version', 'effective_to', 'effective_to_UTC'],
+    ['agreement_version', 'review_due_date', 'review_due_date_UTC'],
+    ['agreement_review_schedule', 'next_review_date', 'next_review_date_UTC'],
+  ] as const).map(
+    ([table, oldColumn, newColumn]): MigrationStep => ({
+      sql: `ALTER TABLE ${table} RENAME COLUMN ${oldColumn} TO ${newColumn}`,
+      when: [
+        { kind: 'columnExists', table, column: oldColumn },
+        { kind: 'columnMissing', table, column: newColumn },
+      ],
+    }),
+  ),
+
   // ── Views (always reference the *_UTC column names) ────────────────────────
+  // Date-only view columns keep their historical output names
+  // (effective_from, review_due_date) via aliases, so API JSON is unchanged.
   `CREATE OR REPLACE VIEW vw_current_agreements AS
     SELECT
       a.agreement_id,
@@ -598,8 +729,8 @@ export const migrationStatements: MigrationStep[] = [
       av.version_number,
       av.version_title,
       st.status_code AS status_code,
-      av.effective_from,
-      av.review_due_date,
+      av.effective_from_UTC AS effective_from,
+      av.review_due_date_UTC AS review_due_date,
       av.approval_date_UTC,
       av.created_at_UTC,
       av.updated_at_UTC
@@ -617,12 +748,14 @@ export const migrationStatements: MigrationStep[] = [
       a.agreement_title,
       av.agreement_version_id,
       av.version_number,
-      av.review_due_date,
-      DATEDIFF(av.review_due_date, CURRENT_DATE()) AS days_until_review
+      av.review_due_date_UTC AS review_due_date,
+      DATEDIFF(av.review_due_date_UTC, UTC_DATE()) AS days_until_review
     FROM agreement_version av
     INNER JOIN agreement a ON a.agreement_id = av.agreement_id
     INNER JOIN agreement_status st ON st.agreement_status_id = av.agreement_status_id
-    WHERE av.review_due_date IS NOT NULL AND st.status_code IN ('ACTIVE', 'APPROVED')`,
+    WHERE av.review_due_date_UTC IS NOT NULL
+      AND st.status_code IN ('ACTIVE', 'APPROVED')
+      AND a.archived_at_UTC IS NULL`,
   `CREATE OR REPLACE VIEW vw_pending_approvals AS
     SELECT
       aa.agreement_approval_id,
@@ -637,10 +770,15 @@ export const migrationStatements: MigrationStep[] = [
     INNER JOIN approval_status aps ON aps.approval_status_id = aa.approval_status_id
     INNER JOIN agreement_version av ON av.agreement_version_id = aa.agreement_version_id
     INNER JOIN agreement a ON a.agreement_id = av.agreement_id
-    WHERE aps.status_code = 'PENDING'`,
+    INNER JOIN agreement_status vst ON vst.agreement_status_id = av.agreement_status_id
+    WHERE aps.status_code = 'PENDING'
+      AND aa.voided_at_UTC IS NULL
+      AND vst.status_code = 'UNDER_REVIEW'
+      AND a.archived_at_UTC IS NULL`,
   `CREATE OR REPLACE VIEW vw_versions_missing_accountable AS
     SELECT av.agreement_version_id, av.agreement_id, av.version_number, av.version_title
     FROM agreement_version av
+    INNER JOIN agreement a ON a.agreement_id = av.agreement_id AND a.archived_at_UTC IS NULL
     LEFT JOIN agreement_raci ar ON ar.agreement_version_id = av.agreement_version_id
     LEFT JOIN raci_role rr ON rr.raci_role_id = ar.raci_role_id AND rr.role_code = 'A'
     GROUP BY av.agreement_version_id, av.agreement_id, av.version_number, av.version_title
@@ -652,7 +790,7 @@ export const migrationStatements: MigrationStep[] = [
       av.version_number,
       av.version_title,
       st.status_code,
-      av.effective_from,
+      av.effective_from_UTC AS effective_from,
       av.approval_date_UTC,
       av.created_at_UTC,
       av.updated_at_UTC
@@ -663,6 +801,7 @@ export const migrationStatements: MigrationStep[] = [
     FROM agreement_measure am
     LEFT JOIN agreement_measure_raci amr ON amr.agreement_measure_id = am.agreement_measure_id
     LEFT JOIN raci_role rr ON rr.raci_role_id = amr.raci_role_id AND rr.role_code = 'A'
+    WHERE am.archived_at_UTC IS NULL
     GROUP BY am.agreement_measure_id, am.agreement_version_id, am.measure_name
     HAVING COUNT(rr.raci_role_id) <> 1`,
 

@@ -1,8 +1,33 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 UncleJS
+import type { AgreementDetail, AuditRow, Bootstrap, CurrentAgreementRow, DashboardReviews, ListResponse, MasterData, MasterRow, Measure } from './types'
+
 export type ApiConfig = {
   baseUrl: string
   token: string | null
-  /** Invoked when an authenticated request returns 401 (expired/invalid token). */
-  onUnauthorized?: () => void
+  /** Invoked when an authenticated request returns 401 (expired/invalid token or archived user). */
+  onUnauthorized?: (reason: string) => void
+}
+
+/** Error thrown for any non-2xx response. `status` is the HTTP status (0 for network errors). */
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message)
+    this.name = 'ApiError'
+  }
+}
+
+const FALLBACK_MESSAGES: Record<number, string> = {
+  401: 'Your session has expired. Please sign in again.',
+  403: 'You do not have permission to do that.',
+  409: 'That conflicts with the current state. Reload and try again.',
+  422: 'Some values are not valid. Check the form and try again.',
+  429: 'Too many attempts. Wait a moment and try again.',
+}
+
+/** True when the error is the result of an aborted fetch (component unmounted). */
+export function isAbortError(error: unknown) {
+  return error instanceof DOMException && error.name === 'AbortError'
 }
 
 export class ApiClient {
@@ -22,13 +47,19 @@ export class ApiClient {
 
     const payload = await response.json().catch(() => ({}))
     if (!response.ok) {
-      // A 401 on an authenticated call means the token expired or was revoked —
-      // clear the session and return to login. (Login's own 401 is just bad credentials.)
+      const serverMessage = typeof payload?.message === 'string' ? payload.message
+        : typeof payload?.error === 'string' ? payload.error
+        : null
+      const message = serverMessage ?? FALLBACK_MESSAGES[response.status] ?? `Request failed (${response.status})`
+      // A 401 on an authenticated call means the token expired, was revoked or the user was
+      // archived: clear the session and return to login with the reason.
+      // (Login's own 401 is just bad credentials.)
       if (response.status === 401 && this.config.token && path !== '/auth/login') {
-        this.config.onUnauthorized?.()
-        throw new Error('Your session has expired. Please sign in again.')
+        const reason = serverMessage ?? FALLBACK_MESSAGES[401]
+        this.config.onUnauthorized?.(reason)
+        throw new ApiError(reason, 401)
       }
-      throw new Error(payload.error ?? 'Request failed')
+      throw new ApiError(message, response.status)
     }
     return payload as T
   }
@@ -40,135 +71,149 @@ export class ApiClient {
     })
   }
 
-  getBootstrap() {
-    return this.request<any>('/bootstrap')
+  getBootstrap(signal?: AbortSignal) {
+    return this.request<Bootstrap>('/bootstrap', { signal })
   }
 
-  getAgreement(agreementId: number) {
-    return this.request<any>(`/agreements/${agreementId}`)
+  getAgreement(agreementId: number, signal?: AbortSignal) {
+    return this.request<AgreementDetail>(`/agreements/${agreementId}`, { signal })
   }
 
-  listAgreements() {
-    return this.request<{ items: any[] }>('/agreements')
+  listAgreements(signal?: AbortSignal) {
+    return this.request<ListResponse<CurrentAgreementRow>>('/agreements', { signal })
   }
 
-  getNextAgreementCode(type: 'SLA' | 'OLA') {
-    return this.request<{ code: string }>(`/agreements/next-code?type=${type}`)
+  getNextAgreementCode(type: 'SLA' | 'OLA', signal?: AbortSignal) {
+    return this.request<{ code: string }>(`/agreements/next-code?type=${type}`, { signal })
   }
 
   createMaster(path: string, body: Record<string, unknown>) {
-    return this.request<any>(path, {
+    return this.request<MasterRow>(path, {
       method: 'POST',
       body: JSON.stringify(body),
     })
   }
 
   updateMaster(path: string, id: number, body: Record<string, unknown>) {
-    return this.request<any>(`${path}/${id}`, {
+    return this.request<unknown>(`${path}/${id}`, {
       method: 'PUT',
       body: JSON.stringify(body),
     })
   }
 
   archiveMaster(path: string, id: number, reason: string) {
-    return this.request<any>(`${path}/${id}/archive`, {
+    return this.request<unknown>(`${path}/${id}/archive`, {
       method: 'POST',
       body: JSON.stringify({ reason }),
     })
   }
 
   restoreMaster(path: string, id: number) {
-    return this.request<any>(`${path}/${id}/restore`, {
+    return this.request<unknown>(`${path}/${id}/restore`, {
       method: 'POST',
     })
   }
 
-  getArchivedMaster() {
-    return this.request<any>('/master/archived')
+  getArchivedMaster(signal?: AbortSignal) {
+    return this.request<MasterData>('/master/archived', { signal })
   }
 
   createAgreement(body: Record<string, unknown>) {
-    return this.request<any>('/agreements', {
+    return this.request<AgreementDetail>('/agreements', {
       method: 'POST',
       body: JSON.stringify(body),
     })
   }
 
   cloneVersion(agreementId: number, body: Record<string, unknown>) {
-    return this.request<any>(`/agreements/${agreementId}/versions`, {
+    return this.request<AgreementDetail>(`/agreements/${agreementId}/versions`, {
       method: 'POST',
       body: JSON.stringify(body),
     })
   }
 
   updateVersion(versionId: number, body: Record<string, unknown>) {
-    return this.request<any>(`/agreement-versions/${versionId}`, {
+    return this.request<unknown>(`/agreement-versions/${versionId}`, {
       method: 'PUT',
       body: JSON.stringify(body),
     })
   }
 
   updateRaci(versionId: number, body: Record<string, unknown>) {
-    return this.request<any>(`/agreement-versions/${versionId}/raci`, {
+    return this.request<unknown>(`/agreement-versions/${versionId}/raci`, {
       method: 'PUT',
       body: JSON.stringify(body),
     })
   }
 
   transitionStatus(versionId: number, body: Record<string, unknown>) {
-    return this.request<any>(`/agreement-versions/${versionId}/status`, {
+    return this.request<unknown>(`/agreement-versions/${versionId}/status`, {
       method: 'POST',
       body: JSON.stringify(body),
     })
   }
 
   decideApproval(versionId: number, body: Record<string, unknown>) {
-    return this.request<any>(`/agreement-versions/${versionId}/approvals`, {
+    return this.request<unknown>(`/agreement-versions/${versionId}/approvals`, {
       method: 'POST',
       body: JSON.stringify(body),
     })
   }
 
-  listMeasures(versionId: number) {
-    return this.request<any>(`/agreement-versions/${versionId}/measures`)
+  /** Archived measures are left out unless `includeArchived` is set. */
+  listMeasures(versionId: number, signal?: AbortSignal, options: { includeArchived?: boolean } = {}) {
+    const query = options.includeArchived ? '?includeArchived=true' : ''
+    return this.request<ListResponse<Measure>>(`/agreement-versions/${versionId}/measures${query}`, { signal })
   }
 
   createMeasure(versionId: number, body: Record<string, unknown>) {
-    return this.request<any>(`/agreement-versions/${versionId}/measures`, {
+    return this.request<unknown>(`/agreement-versions/${versionId}/measures`, {
       method: 'POST',
       body: JSON.stringify(body),
     })
   }
 
   updateMeasure(versionId: number, measureId: number, body: Record<string, unknown>) {
-    return this.request<any>(`/agreement-versions/${versionId}/measures/${measureId}`, {
+    return this.request<unknown>(`/agreement-versions/${versionId}/measures/${measureId}`, {
       method: 'PUT',
       body: JSON.stringify(body),
     })
   }
 
-  deleteMeasure(versionId: number, measureId: number) {
-    return this.request<any>(`/agreement-versions/${versionId}/measures/${measureId}`, {
-      method: 'DELETE',
+  /**
+   * Measures are archive-only (never hard-deleted):
+   * POST /agreement-versions/:versionId/measures/:measureId/archive with { reason }.
+   */
+  archiveMeasure(versionId: number, measureId: number, reason: string) {
+    return this.request<unknown>(`/agreement-versions/${versionId}/measures/${measureId}/archive`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    })
+  }
+
+  /** POST /agreement-versions/:versionId/measures/:measureId/restore. */
+  restoreMeasure(versionId: number, measureId: number) {
+    return this.request<unknown>(`/agreement-versions/${versionId}/measures/${measureId}/restore`, {
+      method: 'POST',
     })
   }
 
   replaceMeasureRaci(versionId: number, measureId: number, body: Record<string, unknown>) {
-    return this.request<any>(`/agreement-versions/${versionId}/measures/${measureId}/raci`, {
+    return this.request<unknown>(`/agreement-versions/${versionId}/measures/${measureId}/raci`, {
       method: 'PUT',
       body: JSON.stringify(body),
     })
   }
 
-  getMeasureHistory(versionId: number, measureId: number) {
-    return this.request<any>(`/agreement-versions/${versionId}/measures/${measureId}/history`)
+  getMeasureHistory(versionId: number, measureId: number, signal?: AbortSignal) {
+    return this.request<ListResponse<MasterRow>>(`/agreement-versions/${versionId}/measures/${measureId}/history`, { signal })
   }
 
-  getDashboard() {
-    return this.request<any>('/dashboard/reviews')
+  getDashboard(signal?: AbortSignal) {
+    return this.request<DashboardReviews>('/dashboard/reviews', { signal })
   }
 
-  getAudit() {
-    return this.request<any>('/audit')
+  getAudit(signal?: AbortSignal) {
+    return this.request<ListResponse<AuditRow>>('/audit', { signal })
   }
 }

@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 UncleJS
+[Unit]
+Description=application-ola-sla web dev container
+Requires=application-ola-sla-pod-pod.service application-ola-sla-dev.service
+After=application-ola-sla-pod-pod.service application-ola-sla-dev.service application-ola-sla-api-dev.service
+
+[Container]
+Image=localhost/application-ola-sla-dev:latest
+ContainerName=application-ola-sla-web-dev
+Pod=application-ola-sla-pod.pod
+Volume=application-ola-sla-dev.volume:/workspace:Z
+EnvironmentFile=__PROJECT_ROOT__/.env
+WorkingDir=/workspace
+Exec=/usr/bin/env bash /opt/bootstrap/workspace/scripts/start-web.sh
+Label=io.application-ola-sla.project=application-ola-sla
+HealthCmd=curl -fsS -o /dev/null http://127.0.0.1:10200/
+HealthInterval=15s
+HealthTimeout=5s
+HealthRetries=4
+HealthStartPeriod=90s
+
+[Service]
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

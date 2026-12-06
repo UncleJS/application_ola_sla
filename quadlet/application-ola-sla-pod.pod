@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 UncleJS
+[Unit]
+Description=application-ola-sla development pod
+
+[Pod]
+PodName=application-ola-sla-pod
+# Only the app ports are published. MariaDB (3306) is NEVER published; it is
+# reachable only inside the pod on 127.0.0.1:3306.
+PublishPort=127.0.0.1:10200:10200
+PublishPort=127.0.0.1:10201:10201
+PublishPort=127.0.0.1:10205:80
+Label=io.application-ola-sla.project=application-ola-sla
+
+[Install]
+WantedBy=default.target
