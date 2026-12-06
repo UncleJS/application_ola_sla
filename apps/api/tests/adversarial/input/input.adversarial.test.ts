@@ -21,6 +21,9 @@
  *                       `stalling`: the DB is up at the start; the runner pauses
  *                       it about 1 s after this file prints ADV-STALL-READY and
  *                       unpauses it when the file ends (writes in flight, F12).
+ *   ADV_TOKEN           admin JWT, required when ADV_DB_STATE=down: log in while
+ *                       the DB is still up, then stop or pause it. Login needs the
+ *                       DB, so without a token the outage tests see 401, not 503.
  *   ADV_WEB_ORIGIN      the web origin the API allows for CORS
  *                       (default http://127.0.0.1:10200)
  *   ADV_FC_SEED         seed for the property tests (default 20261206)
