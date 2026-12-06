@@ -1,30 +1,76 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 UncleJS
 import { useEffect, useState } from 'react'
-import { useApp } from '../context/AppContext'
+import { useApp } from '../context/useApp'
+import { isAbortError } from '../lib/api'
+import type { AuditRow } from '../lib/types'
 import { formatLocalDateTime } from '../lib/format'
+
+/** Action markers use theme tokens on the border/fill; the text itself always stays text-foreground. */
+/** First non-empty value among `keys`, as text (audit field names differ between API versions). */
+function pick(item: AuditRow, ...keys: string[]): string | null {
+  for (const key of keys) {
+    const value = item[key]
+    if (value != null && value !== '') return String(value)
+  }
+  return null
+}
+
+function actionTone(action: string) {
+  switch (action) {
+    case 'INSERT':
+    case 'CREATE':
+    case 'RESTORE':
+      return 'border-primary bg-primary/10'
+    case 'DELETE':
+    case 'ARCHIVE':
+      return 'border-danger bg-danger/10'
+    case 'UPDATE':
+    case 'REPLACE':
+      return 'border-warning bg-warning/10'
+    case 'STATUS_CHANGE':
+    case 'DECISION':
+    case 'CLONE':
+      return 'border-info bg-info/10'
+    default:
+      return 'border-border bg-background-elevated'
+  }
+}
+
+const AUDIT_LABELS = {
+  '--label-2': '"Table"',
+  '--label-3': '"Record ID"',
+  '--label-4': '"Action"',
+  '--label-5': '"Changed by"',
+  '--label-6': '"Timestamp"',
+  '--label-7': '"Details"',
+} as Record<string, string>
 
 export function AuditPage() {
   const { api, setError } = useApp()
-  const [items, setItems] = useState<any[]>([])
+  const [items, setItems] = useState<AuditRow[]>([])
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
 
   useEffect(() => {
+    const controller = new AbortController()
     setLoading(true)
-    api.getAudit()
+    api.getAudit(controller.signal)
       .then((res) => setItems(res.items ?? []))
-      .catch((e) => setError(e.message))
-      .finally(() => setLoading(false))
-  }, [])
+      .catch((e) => { if (!isAbortError(e)) setError((e as Error).message) })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => controller.abort()
+  }, [api, setError])
 
   const filtered = items.filter((item) => {
     if (!search) return true
     const q = search.toLowerCase()
-    return (
-      String(item.entityType ?? item.tableName ?? item.table_name ?? item.entity_type ?? '').toLowerCase().includes(q) ||
-      String(item.action ?? item.actionType ?? item.operationType ?? item.operation_type ?? '').toLowerCase().includes(q) ||
-      String(item.entityId ?? item.recordId ?? item.record_id ?? '').toLowerCase().includes(q) ||
-      String(item.changedByName ?? item.changed_by_name ?? item.changedByUserId ?? '').toLowerCase().includes(q)
-    )
+    return [
+      pick(item, 'entityType', 'tableName', 'table_name', 'entity_type'),
+      pick(item, 'action', 'actionType', 'operationType', 'operation_type'),
+      pick(item, 'entityId', 'recordId', 'record_id'),
+      pick(item, 'changedByName', 'changed_by_name', 'changedByUserId'),
+    ].some((value) => value?.toLowerCase().includes(q))
   })
 
   return (
@@ -32,49 +78,53 @@ export function AuditPage() {
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <h1 className="text-2xl font-bold text-foreground">Audit Log</h1>
-        <span className="text-sm text-foreground/50">{filtered.length} of {items.length} entries</span>
+        <p className="text-sm text-foreground" aria-live="polite">{filtered.length} of {items.length} entries</p>
       </div>
 
-      {/* Search */}
-      <div>
+      <search>
+        <label htmlFor="audit-filter" className="mb-1 block text-sm text-foreground">Filter entries</label>
         <input
-          className="rounded-md border border-border bg-background-panel px-3 py-2 text-sm text-foreground placeholder:text-foreground/50 outline-none focus:border-primary w-72"
-          placeholder="Filter by table, action, ID or user…"
+          id="audit-filter"
+          type="search"
+          className="w-72 max-w-full rounded-md border border-border bg-background-panel px-3 py-2 text-sm text-foreground outline-none placeholder:text-foreground focus:border-primary"
+          placeholder="Table, action, ID or user…"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
-      </div>
+      </search>
 
       {/* Table */}
       <div className="rounded-xl border border-border bg-background-panel overflow-hidden">
         {loading ? (
-          <div className="p-8 text-center text-sm text-foreground/50">Loading audit log…</div>
+          <p role="status" className="p-8 text-center text-sm text-foreground">Loading audit log…</p>
         ) : filtered.length === 0 ? (
-          <div className="p-8 text-center text-sm text-foreground/50">
+          <div className="p-8 text-center text-sm text-foreground">
             {items.length === 0 ? 'No audit entries yet.' : 'No entries match your filter.'}
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead className="border-b border-border bg-background">
+          <div className="table-wrapper" role="region" aria-labelledby="audit-caption" tabIndex={0}>
+            <table className="data-table text-sm">
+              <caption id="audit-caption" className="visually-hidden">Audit log entries, newest first</caption>
+              <thead className="border-b border-border">
                 <tr className="text-left">
-                  <th className="px-4 py-3 font-semibold text-foreground w-16">#</th>
-                  <th className="px-4 py-3 font-semibold text-foreground">Table</th>
-                  <th className="px-4 py-3 font-semibold text-foreground">Record ID</th>
-                  <th className="px-4 py-3 font-semibold text-foreground">Action</th>
-                  <th className="px-4 py-3 font-semibold text-foreground">Changed by</th>
-                  <th className="px-4 py-3 font-semibold text-foreground">Timestamp</th>
-                  <th className="px-4 py-3 font-semibold text-foreground">Details</th>
+                  <th scope="col" className="w-16 px-4 py-3 font-semibold text-foreground">#</th>
+                  <th scope="col" className="px-4 py-3 font-semibold text-foreground">Table</th>
+                  <th scope="col" className="px-4 py-3 font-semibold text-foreground">Record ID</th>
+                  <th scope="col" className="px-4 py-3 font-semibold text-foreground">Action</th>
+                  <th scope="col" className="px-4 py-3 font-semibold text-foreground">Changed by</th>
+                  <th scope="col" className="px-4 py-3 font-semibold text-foreground">Timestamp</th>
+                  <th scope="col" className="px-4 py-3 font-semibold text-foreground">Details</th>
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((item: any, i: number) => {
-                  const id = item.auditLogId ?? item.audit_log_id ?? item.id ?? i
-                  const table = item.entityType ?? item.tableName ?? item.table_name ?? item.entity_type ?? '—'
-                  const recordId = item.entityId ?? item.recordId ?? item.record_id ?? item.entity_id ?? '—'
-                  const action = item.action ?? item.actionType ?? item.operationType ?? item.operation_type ?? '—'
-                  const changedBy = item.changedByName ?? item.changed_by_name ?? (item.changedByUserId ? `User #${item.changedByUserId}` : null) ?? item.changed_by_user_id ?? '—'
-                  const timestamp = item.changedAt ?? item.changed_at ?? item.createdAt ?? item.created_at ?? null
+                {filtered.map((item, i) => {
+                  const id = pick(item, 'auditLogId', 'audit_log_id', 'id') ?? String(i)
+                  const table = pick(item, 'entityType', 'tableName', 'table_name', 'entity_type') ?? '—'
+                  const recordId = pick(item, 'entityId', 'recordId', 'record_id', 'entity_id') ?? '—'
+                  const action = pick(item, 'action', 'actionType', 'operationType', 'operation_type') ?? '—'
+                  const changedByUserId = pick(item, 'changedByUserId', 'changed_by_user_id')
+                  const changedBy = pick(item, 'changedByName', 'changed_by_name') ?? (changedByUserId ? `User #${changedByUserId}` : '—')
+                  const timestamp = pick(item, 'changedAt', 'changed_at', 'createdAt', 'created_at')
                   const rawDetails = item.details ?? item.newData ?? item.payload ?? item.newValues ?? item.new_values ?? null
                   const rawOldData = item.oldData ?? null
 
@@ -100,31 +150,16 @@ export function AuditPage() {
                   const hasOld = beforeEntries.length > 0
                   const hasNew = afterEntries.length > 0
 
-                  const actionColour =
-                    action === 'INSERT' || action === 'CREATE'
-                      ? 'text-green-400'
-                      : action === 'DELETE' || action === 'ARCHIVE'
-                        ? 'text-red-400'
-                        : action === 'UPDATE'
-                          ? 'text-yellow-400'
-                          : action === 'STATUS_CHANGE'
-                            ? 'text-blue-400'
-                            : action === 'CLONE'
-                              ? 'text-purple-400'
-                              : action === 'REPLACE'
-                                ? 'text-orange-400'
-                                : action === 'DECISION'
-                                  ? 'text-teal-400'
-                                  : 'text-foreground'
-
                   return (
-                    <tr key={id} className="border-b border-border/30 hover:bg-background-elevated transition align-top">
-                      <td className="px-4 py-3 text-foreground/40 text-xs font-mono">{id}</td>
+                    <tr key={id} style={AUDIT_LABELS} className="border-b border-border align-top hover:bg-background-elevated">
+                      <td className="px-4 py-3 font-mono text-xs text-foreground">{id}</td>
                       <td className="px-4 py-3 font-mono text-xs text-foreground">{table}</td>
                       <td className="px-4 py-3 font-mono text-xs text-foreground">{recordId}</td>
-                      <td className={`px-4 py-3 font-semibold text-xs ${actionColour}`}>{action}</td>
+                      <td className="px-4 py-3">
+                        <span className={`inline-block rounded border px-1.5 py-0.5 text-xs font-semibold text-foreground ${actionTone(action)}`}>{action}</span>
+                      </td>
                       <td className="px-4 py-3 text-foreground">{changedBy}</td>
-                      <td className="px-4 py-3 text-foreground/70 whitespace-nowrap text-xs">
+                      <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-foreground">
                         {timestamp ? formatLocalDateTime(timestamp) : '—'}
                       </td>
                       <td className="px-4 py-3 max-w-sm">
@@ -133,46 +168,46 @@ export function AuditPage() {
                             {hasOld && (
                               <div className="flex flex-wrap items-center gap-1">
                                 {hasNew && (
-                                  <span className="text-xs text-foreground/30 font-medium w-10 shrink-0">Before</span>
+                                  <span className="text-xs text-foreground font-medium w-10 shrink-0">Before</span>
                                 )}
                                 {beforeEntries.slice(0, 4).map(([k, v]) => (
                                   <span
                                     key={k}
-                                    className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-xs font-mono bg-red-950/40 border border-red-900/40"
+                                    className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-xs font-mono border border-danger bg-danger/10"
                                   >
-                                    <span className="text-foreground/40">{k}</span>
-                                    <span className="text-foreground/25">=</span>
-                                    <span className="text-red-300/80">{v}</span>
+                                    <span className="text-foreground">{k}</span>
+                                    <span className="text-foreground">=</span>
+                                    <span className="text-foreground">{v}</span>
                                   </span>
                                 ))}
                                 {beforeEntries.length > 4 && (
-                                  <span className="text-xs text-foreground/30">+{beforeEntries.length - 4}</span>
+                                  <span className="text-xs text-foreground">+{beforeEntries.length - 4}</span>
                                 )}
                               </div>
                             )}
                             {hasNew && (
                               <div className="flex flex-wrap items-center gap-1">
                                 {hasOld && (
-                                  <span className="text-xs text-foreground/30 font-medium w-10 shrink-0">After</span>
+                                  <span className="text-xs text-foreground font-medium w-10 shrink-0">After</span>
                                 )}
                                 {afterEntries.slice(0, 4).map(([k, v]) => (
                                   <span
                                     key={k}
                                     className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-xs font-mono bg-background border border-border"
                                   >
-                                    <span className="text-foreground/40">{k}</span>
-                                    <span className="text-foreground/25">=</span>
-                                    <span className="text-foreground/80">{v}</span>
+                                    <span className="text-foreground">{k}</span>
+                                    <span className="text-foreground">=</span>
+                                    <span className="text-foreground">{v}</span>
                                   </span>
                                 ))}
                                 {afterEntries.length > 4 && (
-                                  <span className="text-xs text-foreground/30">+{afterEntries.length - 4}</span>
+                                  <span className="text-xs text-foreground">+{afterEntries.length - 4}</span>
                                 )}
                               </div>
                             )}
                           </div>
                         ) : (
-                          <span className="text-xs text-foreground/30">—</span>
+                          <span className="text-xs text-foreground">—</span>
                         )}
                       </td>
                     </tr>

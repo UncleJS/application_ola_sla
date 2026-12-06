@@ -1,31 +1,40 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 UncleJS
+import type { CSSProperties } from 'react'
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { useApp, useBootstrapMaps } from '../context/AppContext'
+import { Link } from 'react-router-dom'
+import { useApp, useBootstrapMaps } from '../context/useApp'
 import { StatusBadge } from '../components/data/StatusBadge'
-import { formatLocalDateTime } from '../lib/format'
+import { isAbortError } from '../lib/api'
+import type { DashboardReviews } from '../lib/types'
+import { formatDateOnly } from '../lib/format'
+
+const AGREEMENT_COLUMNS = ['Code', 'Title', 'Type', 'Status', 'Review Due']
 
 export function DashboardPage() {
   const { api, bootstrap, setError } = useApp()
-  const navigate = useNavigate()
-  const [dashboard, setDashboard] = useState<any>(null)
+  const [dashboard, setDashboard] = useState<DashboardReviews | null>(null)
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    api.getDashboard()
+    const controller = new AbortController()
+    api.getDashboard(controller.signal)
       .then(setDashboard)
-      .catch((e) => setError(e.message))
-      .finally(() => setLoading(false))
-  }, [])
+      .catch((e) => { if (!isAbortError(e)) setError(e.message) })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => controller.abort()
+  }, [api, setError])
 
-  const dueReviews: any[] = dashboard?.dueReviews ?? []
-  const pendingApprovals: any[] = dashboard?.pendingApprovals ?? []
-  const missingAccountable: any[] = bootstrap?.dashboards?.missingAccountable ?? []
-  const recentlySuperseded: any[] = dashboard?.recentlySuperseded ?? []
-  const agreements: any[] = bootstrap?.dashboards?.agreements ?? []
+  const dueReviews = dashboard?.dueReviews ?? []
+  const pendingApprovals = dashboard?.pendingApprovals ?? []
+  const missingAccountable = bootstrap?.dashboards?.missingAccountable ?? []
+  const agreements = bootstrap?.dashboards?.agreements ?? []
 
   const { userMap } = useBootstrapMaps()
 
-  if (loading) return <div className="p-8 text-center text-foreground/50">Loading…</div>
+  if (loading) return <p role="status" className="p-8 text-center text-foreground">Loading…</p>
+
+  const labelVars = Object.fromEntries(AGREEMENT_COLUMNS.map((label, i) => [`--label-${i + 1}`, `"${label}"`])) as CSSProperties
 
   return (
     <div className="space-y-6">
@@ -33,103 +42,87 @@ export function DashboardPage() {
         <h1 className="text-2xl font-bold text-foreground">Dashboard</h1>
       </div>
 
-      {/* Stat cards */}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard label="Due Reviews" value={dueReviews.length} accent={dueReviews.length > 0 ? 'amber' : 'default'} />
-        <StatCard label="Pending Approvals" value={pendingApprovals.length} accent={pendingApprovals.length > 0 ? 'amber' : 'default'} />
-        <StatCard label="Missing Accountable" value={missingAccountable.length} accent={missingAccountable.length > 0 ? 'red' : 'default'} />
+        <StatCard label="Due Reviews" value={dueReviews.length} accent={dueReviews.length > 0 ? 'warning' : 'default'} />
+        <StatCard label="Pending Approvals" value={pendingApprovals.length} accent={pendingApprovals.length > 0 ? 'warning' : 'default'} />
+        <StatCard label="Missing Accountable" value={missingAccountable.length} accent={missingAccountable.length > 0 ? 'danger' : 'default'} />
         <StatCard label="Total Agreements" value={agreements.length} />
       </div>
 
-      {/* Two-column tables */}
       <div className="grid gap-6 lg:grid-cols-2">
-        {/* Due reviews */}
-        <section className="rounded-xl border border-border bg-background-panel p-5 space-y-3">
-          <h2 className="font-semibold text-foreground">Due Reviews</h2>
+        <section aria-labelledby="due-reviews-heading" className="space-y-3 rounded-xl border border-border bg-background-panel p-5">
+          <h2 id="due-reviews-heading" className="font-semibold text-foreground">Due Reviews</h2>
           {dueReviews.length === 0 ? (
-            <p className="text-sm text-foreground/50">No upcoming reviews.</p>
+            <p className="text-sm text-foreground">No upcoming reviews.</p>
           ) : (
-            <div className="divide-y divide-border">
-              {dueReviews.map((item: any) => (
-                <button
-                  key={item.agreement_version_id}
-                  type="button"
-                  className="w-full text-left py-3 text-sm text-foreground hover:text-primary transition"
-                  onClick={() => navigate(`/agreements/${item.agreement_id}`)}
-                >
-                  <div className="font-medium">{item.agreement_code} · v{item.version_number}</div>
-                  <div className="text-foreground/70 text-xs mt-0.5">
-                    Review due: {item.review_due_date ?? '—'}
-                    {item.days_until_review != null && <span className="ml-2">({item.days_until_review} days)</span>}
-                  </div>
-                </button>
+            <ul className="divide-y divide-border">
+              {dueReviews.map((item) => (
+                <li key={item.agreement_version_id}>
+                  <Link to={`/agreements/${item.agreement_id}`} className="block py-3 text-sm text-foreground hover:underline">
+                    <span className="block font-medium">{item.agreement_code} · v{item.version_number}</span>
+                    <span className="mt-0.5 block text-xs text-foreground">
+                      Review due: <span className="font-mono">{formatDateOnly(item.review_due_date)}</span>
+                      {item.days_until_review != null && <span className="ml-2">({item.days_until_review} days)</span>}
+                    </span>
+                  </Link>
+                </li>
               ))}
-            </div>
+            </ul>
           )}
         </section>
 
-        {/* Pending approvals */}
-        <section className="rounded-xl border border-border bg-background-panel p-5 space-y-3">
-          <h2 className="font-semibold text-foreground">Pending Approvals</h2>
+        <section aria-labelledby="pending-approvals-heading" className="space-y-3 rounded-xl border border-border bg-background-panel p-5">
+          <h2 id="pending-approvals-heading" className="font-semibold text-foreground">Pending Approvals</h2>
           {pendingApprovals.length === 0 ? (
-            <p className="text-sm text-foreground/50">No pending approvals.</p>
+            <p className="text-sm text-foreground">No pending approvals.</p>
           ) : (
-            <div className="divide-y divide-border">
-              {pendingApprovals.map((item: any) => (
-                <button
-                  key={item.agreement_approval_id}
-                  type="button"
-                  className="w-full text-left py-3 text-sm text-foreground hover:text-primary transition"
-                  onClick={() => navigate(`/agreements/${item.agreement_id}`)}
-                >
-                  <div className="font-medium">{item.agreement_code} · {item.version_title}</div>
-                  <div className="text-foreground/70 text-xs mt-0.5">
-                    Approver: {userMap[item.approver_user_id] ?? `user #${item.approver_user_id}`}
-                  </div>
-                </button>
+            <ul className="divide-y divide-border">
+              {pendingApprovals.map((item) => (
+                <li key={item.agreement_approval_id}>
+                  <Link to={`/agreements/${item.agreement_id}`} className="block py-3 text-sm text-foreground hover:underline">
+                    <span className="block font-medium">{item.agreement_code} · {item.version_title}</span>
+                    <span className="mt-0.5 block text-xs text-foreground">
+                      Approver: {userMap[item.approver_user_id] ?? `user #${item.approver_user_id}`}
+                    </span>
+                  </Link>
+                </li>
               ))}
-            </div>
+            </ul>
           )}
         </section>
 
-        {/* Agreements list */}
-        <section className="rounded-xl border border-border bg-background-panel p-5 space-y-3 lg:col-span-2">
+        <section aria-labelledby="dashboard-agreements-heading" className="space-y-3 rounded-xl border border-border bg-background-panel p-5 lg:col-span-2">
           <div className="flex items-center justify-between">
-            <h2 className="font-semibold text-foreground">Agreements</h2>
-            <button
-              type="button"
-              className="text-sm text-primary hover:underline"
-              onClick={() => navigate('/agreements')}
-            >
-              View all →
-            </button>
+            <h2 id="dashboard-agreements-heading" className="font-semibold text-foreground">Agreements</h2>
+            <Link to="/agreements" className="text-sm text-primary hover:underline">View all agreements</Link>
           </div>
           {agreements.length === 0 ? (
-            <p className="text-sm text-foreground/50">No agreements yet. <button onClick={() => navigate('/agreements/new')} className="text-primary hover:underline">Create the first one.</button></p>
+            <p className="text-sm text-foreground">
+              No agreements yet. <Link to="/agreements/new" className="text-primary underline">Create the first one.</Link>
+            </p>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
+            <div className="table-wrapper" role="region" aria-labelledby="dashboard-agreements-caption" tabIndex={0}>
+              <table className="data-table text-sm" style={labelVars}>
+                <caption id="dashboard-agreements-caption" className="visually-hidden">Most recent agreements (up to 8)</caption>
                 <thead>
                   <tr className="border-b border-border text-left">
-                    <th className="pb-2 pr-4 font-semibold text-foreground">Code</th>
-                    <th className="pb-2 pr-4 font-semibold text-foreground">Title</th>
-                    <th className="pb-2 pr-4 font-semibold text-foreground">Type</th>
-                    <th className="pb-2 pr-4 font-semibold text-foreground">Status</th>
-                    <th className="pb-2 font-semibold text-foreground">Review Due</th>
+                    {AGREEMENT_COLUMNS.map((label) => (
+                      <th key={label} scope="col" className="py-2 pr-4 font-semibold text-foreground">{label}</th>
+                    ))}
                   </tr>
                 </thead>
                 <tbody>
-                  {agreements.slice(0, 8).map((item: any) => (
-                    <tr
-                      key={item.agreement_id}
-                      className="border-b border-border/40 hover:bg-background-elevated cursor-pointer transition"
-                      onClick={() => navigate(`/agreements/${item.agreement_id}`)}
-                    >
-                      <td className="py-2 pr-4 font-mono text-xs font-medium">{item.agreement_code}</td>
+                  {agreements.slice(0, 8).map((item) => (
+                    <tr key={item.agreement_id} className="hover:bg-background-elevated">
+                      <th scope="row" className="py-2 pr-4 text-left font-mono text-xs font-medium">
+                        <Link to={`/agreements/${item.agreement_id}`} className="text-foreground underline underline-offset-2">
+                          {item.agreement_code}
+                        </Link>
+                      </th>
                       <td className="py-2 pr-4">{item.agreement_title}</td>
                       <td className="py-2 pr-4">{item.agreement_type_code}</td>
                       <td className="py-2 pr-4"><StatusBadge status={item.status_code} /></td>
-                      <td className="py-2 text-foreground/70">{item.review_due_date ?? '—'}</td>
+                      <td className="py-2 font-mono">{formatDateOnly(item.review_due_date)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -142,15 +135,15 @@ export function DashboardPage() {
   )
 }
 
-function StatCard({ label, value, accent }: { label: string; value: number; accent?: 'red' | 'amber' | 'default' }) {
+function StatCard({ label, value, accent }: { label: string; value: number; accent?: 'danger' | 'warning' | 'default' }) {
   const accentClass =
-    accent === 'red' ? 'border-red-700/60' :
-    accent === 'amber' ? 'border-amber-700/60' :
+    accent === 'danger' ? 'border-danger' :
+    accent === 'warning' ? 'border-warning' :
     'border-border'
   return (
     <div className={`rounded-xl border bg-background-panel p-5 ${accentClass}`}>
       <div className="text-3xl font-bold text-foreground">{value}</div>
-      <div className="mt-1 text-sm text-foreground/70">{label}</div>
+      <div className="mt-1 text-sm text-foreground">{label}</div>
     </div>
   )
 }

@@ -1,36 +1,52 @@
-import { useEffect, useState } from 'react'
-import { useParams, useNavigate } from 'react-router-dom'
-import { useApp, useBootstrapMaps } from '../context/AppContext'
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 UncleJS
+import { useCallback, useEffect, useId, useState } from 'react'
+import { Link, useParams, useNavigate } from 'react-router-dom'
+import { ChevronRight } from 'lucide-react'
+import { useApp, useBootstrapMaps } from '../context/useApp'
 import { StatusBadge } from '../components/data/StatusBadge'
 import { Button } from '../components/ui/Button'
 import { ConfirmDialog } from '../components/layout/ConfirmDialog'
-import { formatLocalDateTime } from '../lib/format'
+import { ApiError, isAbortError } from '../lib/api'
+import type { AgreementDetail, AgreementVersion } from '../lib/types'
+import { formatDateOnly, formatLocalDateTime } from '../lib/format'
+import { useToast } from '../components/feedback/toastContext'
 
 export function AgreementDetailPage() {
   const { id } = useParams<{ id: string }>()
   const { api, setError, reloadBootstrap } = useApp()
+  const { notify } = useToast()
   const navigate = useNavigate()
-  const [agreement, setAgreement] = useState<any>(null)
+  const [agreement, setAgreement] = useState<AgreementDetail | null>(null)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [cloneConfirm, setCloneConfirm] = useState(false)
 
   const { userMap, teamMap, clientMap, supplierMap } = useBootstrapMaps()
 
-  async function loadAgreement() {
+  const loadAgreement = useCallback(async (signal?: AbortSignal) => {
     if (!id) return
-    setLoading(true)
     try {
-      const data = await api.getAgreement(Number(id))
+      const data = await api.getAgreement(Number(id), signal)
       setAgreement(data)
+      setLoadError(null)
     } catch (e) {
-      setError((e as Error).message)
+      if (isAbortError(e)) return
+      // 403 (agreement outside the user's team) and 404 are shown on the page itself.
+      if (e instanceof ApiError && (e.status === 403 || e.status === 404)) setLoadError(e.message)
+      else setError((e as Error).message)
     } finally {
-      setLoading(false)
+      if (!signal?.aborted) setLoading(false)
     }
-  }
+  }, [api, id, setError])
 
-  useEffect(() => { void loadAgreement() }, [id])
+  useEffect(() => {
+    const controller = new AbortController()
+    setLoading(true)
+    void loadAgreement(controller.signal)
+    return () => controller.abort()
+  }, [loadAgreement])
 
   async function handleClone() {
     if (!agreement) return
@@ -39,6 +55,7 @@ export function AgreementDetailPage() {
       await api.cloneVersion(agreement.agreement.agreementId, {})
       await reloadBootstrap()
       await loadAgreement()
+      notify('New draft version created.')
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -47,11 +64,20 @@ export function AgreementDetailPage() {
     }
   }
 
-  if (loading) return <div className="p-8 text-center text-foreground/50">Loading…</div>
-  if (!agreement) return <div className="p-8 text-center text-foreground/50">Agreement not found.</div>
+  if (loading) return <p role="status" className="p-8 text-center text-foreground">Loading…</p>
+  if (loadError) {
+    return (
+      <div role="alert" className="mx-auto max-w-lg space-y-3 rounded-xl border border-danger bg-background-panel p-6 text-center text-foreground">
+        <p className="font-semibold">This agreement can't be shown.</p>
+        <p className="text-sm">{loadError}</p>
+        <Link to="/agreements" className="inline-block text-sm underline underline-offset-2">Back to agreements</Link>
+      </div>
+    )
+  }
+  if (!agreement) return <p className="p-8 text-center text-foreground">Agreement not found.</p>
 
   const agmt = agreement.agreement
-  const versions: any[] = agreement.versions ?? []
+  const versions = agreement.versions ?? []
   const currentVersion = versions.find((v) => v.isCurrent === 1) ?? versions[0]
 
   const clientName = agmt.clientId != null ? clientMap[agmt.clientId] : undefined
@@ -60,26 +86,26 @@ export function AgreementDetailPage() {
   return (
     <div className="space-y-6">
       {/* Breadcrumb */}
-      <button onClick={() => navigate('/agreements')} className="text-sm text-foreground/60 hover:text-foreground">
+      <Link to="/agreements" className="text-sm text-foreground underline-offset-2 hover:underline">
         ← Back to Agreements
-      </button>
+      </Link>
 
       {/* Agreement header */}
       <div className="rounded-xl border border-border bg-background-panel p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <div className="flex items-center gap-3 flex-wrap">
-              <span className="font-mono text-sm text-foreground/60">{agmt.agreementCode}</span>
+              <span className="font-mono text-sm text-foreground">{agmt.agreementCode}</span>
               <StatusBadge status={currentVersion?.statusCode} />
-              <span className="rounded-full border border-border px-2.5 py-0.5 text-xs text-foreground/70">{agmt.agreementTypeCode}</span>
+              <span className="rounded-full border border-border px-2.5 py-0.5 text-xs text-foreground">{agmt.agreementTypeCode}</span>
             </div>
             <h1 className="mt-2 text-2xl font-bold text-foreground">{agmt.agreementTitle}</h1>
-            <div className="mt-2 flex flex-wrap gap-4 text-sm text-foreground/70">
+            <div className="mt-2 flex flex-wrap gap-4 text-sm text-foreground">
               {clientName && <span>Client: <span className="text-foreground">{clientName}</span></span>}
               {teamName && <span>Owning Team: <span className="text-foreground">{teamName}</span></span>}
             </div>
           </div>
-          <Button onClick={() => setCloneConfirm(true)} disabled={busy} className="bg-background-elevated text-foreground">
+          <Button variant="secondary" onClick={() => setCloneConfirm(true)} disabled={busy}>
             + Clone current version
           </Button>
         </div>
@@ -88,7 +114,7 @@ export function AgreementDetailPage() {
       {/* Versions */}
       <div className="space-y-3">
         <h2 className="text-lg font-semibold text-foreground">Versions ({versions.length})</h2>
-        {versions.map((version: any) => (
+        {versions.map((version) => (
           <VersionRow
             key={version.agreementVersionId}
             version={version}
@@ -107,8 +133,8 @@ export function AgreementDetailPage() {
         <div className="rounded-xl border border-border bg-background-panel p-5">
           <h2 className="mb-3 font-semibold text-foreground">Agreement Audit Trail</h2>
           <div className="divide-y divide-border/40">
-            {(agreement.audit ?? []).slice(0, 10).map((entry: any) => (
-              <div key={entry.auditLogId} className="py-2 text-xs text-foreground/70">
+            {(agreement.audit ?? []).slice(0, 10).map((entry) => (
+              <div key={entry.auditLogId} className="py-2 text-xs text-foreground">
                 <span className="font-medium text-foreground">{entry.actionType}</span>
                 {' · '}
                 {formatLocalDateTime(entry.changedAt)}
@@ -124,6 +150,7 @@ export function AgreementDetailPage() {
         title="Clone current version?"
         message="This will create a new DRAFT version based on the current version, copying all fields, services, RACI assignments, and measures."
         confirmLabel="Clone"
+        pending={busy}
         onConfirm={handleClone}
         onCancel={() => setCloneConfirm(false)}
       />
@@ -132,7 +159,7 @@ export function AgreementDetailPage() {
 }
 
 function VersionRow({ version, userMap, teamMap, clientMap, supplierMap, onNavigate }: {
-  version: any
+  version: AgreementVersion
   agreementId: number
   userMap: Record<string, string>
   teamMap: Record<string, string>
@@ -141,102 +168,105 @@ function VersionRow({ version, userMap, teamMap, clientMap, supplierMap, onNavig
   onNavigate: () => void
 }) {
   const [expanded, setExpanded] = useState(false)
-  const canEdit = ['DRAFT', 'REJECTED', 'RETURNED_FOR_REWORK', 'UNDER_REVIEW'].includes(version.statusCode)
+  const detailsId = useId()
+  // Matches the server's editable statuses (apps/api EDITABLE_STATUSES).
+  const canEdit = ['DRAFT', 'UNDER_REVIEW', 'REJECTED'].includes(version.statusCode)
+  const measures = version.measures ?? []
+  const approvals = version.approvals ?? []
 
   return (
-    <div className="rounded-xl border border-border bg-background-panel overflow-hidden">
-      {/* Version header */}
+    <div className="overflow-hidden rounded-xl border border-border bg-background-panel">
       <div className="flex flex-wrap items-center gap-4 p-4">
-        <button onClick={() => setExpanded((v) => !v)} className="text-foreground/50 text-sm hover:text-foreground transition">
-          {expanded ? '▼' : '▶'}
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          aria-expanded={expanded}
+          aria-controls={detailsId}
+          aria-label={`Details for version ${version.versionNumber}`}
+          className="rounded p-1 text-foreground hover:bg-muted"
+        >
+          <ChevronRight aria-hidden="true" className={`h-4 w-4 transition-transform ${expanded ? 'rotate-90' : ''}`} />
         </button>
-        <div className="flex-1 min-w-0">
+        <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-3">
             <span className="font-semibold text-foreground">v{version.versionNumber}</span>
-            <span className="text-foreground/70 text-sm truncate">{version.versionTitle}</span>
+            <span className="truncate text-sm text-foreground">{version.versionTitle}</span>
             <StatusBadge status={version.statusCode} />
             {version.isCurrent === 1 && (
-              <span className="rounded-full bg-green-900/40 border border-green-700/40 px-2.5 py-0.5 text-xs text-green-300">Current</span>
+              <span className="rounded-full border border-primary bg-primary/15 px-2.5 py-0.5 text-xs font-semibold text-foreground">Current</span>
             )}
           </div>
-          <div className="mt-1 flex flex-wrap gap-4 text-xs text-foreground/60">
-            <span>Effective: {version.effectiveFrom ?? '—'}</span>
-            <span>Review due: {version.reviewDueDate ?? '—'}</span>
-            {version.approvalDate && <span>Approved: {formatLocalDateTime(version.approvalDate)}</span>}
-            {version.ownerUserId && <span>Owner: {userMap[version.ownerUserId] ?? `user #${version.ownerUserId}`}</span>}
+          <div className="mt-1 flex flex-wrap gap-4 text-xs text-foreground">
+            <span>Effective: <span className="font-mono">{formatDateOnly(version.effectiveFrom)}</span></span>
+            <span>Review due: <span className="font-mono">{formatDateOnly(version.reviewDueDate)}</span></span>
+            {version.approvalDate && <span>Approved: <span className="font-mono">{formatLocalDateTime(version.approvalDate)}</span></span>}
+            {version.ownerTeamId != null && <span>Owner team: {teamMap[version.ownerTeamId] ?? `team #${version.ownerTeamId}`}</span>}
           </div>
         </div>
         {canEdit && (
-          <Button onClick={onNavigate} className="shrink-0">
+          <Button onClick={onNavigate} className="shrink-0" aria-label={`Open editor for version ${version.versionNumber}`}>
             Open Editor →
           </Button>
         )}
       </div>
 
-      {/* Expanded details */}
-      {expanded && (
-        <div className="border-t border-border/40 px-4 pb-4 pt-3 space-y-4">
-          {version.summaryOfChanges && (
-            <div>
-              <div className="text-xs font-semibold text-foreground/60 mb-1">Change Summary</div>
-              <p className="text-sm text-foreground">{version.summaryOfChanges}</p>
-            </div>
-          )}
+      <div id={detailsId} hidden={!expanded} className="space-y-4 border-t border-border px-4 pb-4 pt-3">
+        {version.summaryOfChanges && (
+          <div>
+            <h3 className="mb-1 text-xs font-semibold text-foreground">Change Summary</h3>
+            <p className="text-sm text-foreground">{version.summaryOfChanges}</p>
+          </div>
+        )}
 
-          {/* RACI */}
-          {(version.raciAssignments ?? []).length > 0 && (
-            <div>
-              <div className="text-xs font-semibold text-foreground/60 mb-2">RACI</div>
-              <div className="flex flex-wrap gap-2">
-                {(version.raciAssignments ?? []).map((r: any, i: number) => {
-                  const target = r.userAccountId ? (userMap[r.userAccountId] ?? `user#${r.userAccountId}`)
-                    : r.internalTeamId ? (teamMap[r.internalTeamId] ?? `team#${r.internalTeamId}`)
-                    : r.clientId ? (clientMap[r.clientId] ?? `client#${r.clientId}`)
-                    : r.supplierId ? (supplierMap[r.supplierId] ?? `supp#${r.supplierId}`) : '—'
-                  return (
-                    <span key={r.agreementRaciId ?? i} className="rounded border border-border px-2 py-0.5 text-xs text-foreground">
-                      <span className="font-bold">{r.roleCode}</span> · {target}
-                    </span>
-                  )
-                })}
-              </div>
-            </div>
-          )}
+        {(version.raciAssignments ?? []).length > 0 && (
+          <div>
+            <h3 className="mb-2 text-xs font-semibold text-foreground">RACI</h3>
+            <ul className="flex flex-wrap gap-2">
+              {(version.raciAssignments ?? []).map((r, i) => {
+                const target = r.internalTeamId ? (teamMap[r.internalTeamId] ?? `team#${r.internalTeamId}`)
+                  : r.clientId ? (clientMap[r.clientId] ?? `client#${r.clientId}`)
+                  : r.supplierId ? (supplierMap[r.supplierId] ?? `supp#${r.supplierId}`) : '—'
+                return (
+                  <li key={r.agreementRaciId ?? i} className="rounded border border-border px-2 py-0.5 text-xs text-foreground">
+                    <span className="font-bold">{r.roleCode}</span> · {target}
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        )}
 
-          {/* Measures summary */}
-          {(version.measures ?? []).length > 0 && (
-            <div>
-              <div className="text-xs font-semibold text-foreground/60 mb-2">Measures ({version.measures.length})</div>
-              <div className="flex flex-wrap gap-2">
-                {version.measures.map((m: any) => (
-                  <span key={m.agreementMeasureId} className="rounded border border-border px-2 py-0.5 text-xs text-foreground">
-                    {m.measureName}
-                    {m.targetValue && <span className="text-foreground/60 ml-1">→ {m.targetValue}{m.unitSymbol ?? ''}</span>}
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
+        {measures.length > 0 && (
+          <div>
+            <h3 className="mb-2 text-xs font-semibold text-foreground">Measures ({measures.length})</h3>
+            <ul className="flex flex-wrap gap-2">
+              {measures.map((m) => (
+                <li key={m.agreementMeasureId} className="rounded border border-border px-2 py-0.5 text-xs text-foreground">
+                  {m.measureName}
+                  {m.targetValue && <span className="ml-1">→ {m.targetValue}{m.unitSymbol ?? ''}</span>}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
 
-          {/* Approvals */}
-          {(version.approvals ?? []).length > 0 && (
-            <div>
-              <div className="text-xs font-semibold text-foreground/60 mb-2">Approvals</div>
-              <div className="space-y-1">
-                {version.approvals.map((a: any) => (
-                  <div key={a.agreementApprovalId} className="text-xs text-foreground">
-                    {userMap[a.approverUserId] ?? `user#${a.approverUserId}`}
-                    {' · '}
-                    <StatusBadge status={a.statusCode} className="!text-xs" />
-                    {a.actionedAt && <span className="text-foreground/60 ml-2">{formatLocalDateTime(a.actionedAt)}</span>}
-                    {a.approvalComment && <span className="block text-foreground/60 mt-0.5">"{a.approvalComment}"</span>}
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
+        {approvals.length > 0 && (
+          <div>
+            <h3 className="mb-2 text-xs font-semibold text-foreground">Approvals</h3>
+            <ul className="space-y-1">
+              {approvals.map((a) => (
+                <li key={a.agreementApprovalId} className="text-xs text-foreground">
+                  {userMap[a.approverUserId] ?? `user#${a.approverUserId}`}
+                  {' · '}
+                  <StatusBadge status={a.statusCode} />
+                  {a.actionedAt && <span className="ml-2 font-mono">{formatLocalDateTime(a.actionedAt)}</span>}
+                  {a.approvalComment && <span className="mt-0.5 block">"{a.approvalComment}"</span>}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
     </div>
   )
 }
