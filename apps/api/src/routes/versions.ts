@@ -19,6 +19,9 @@ import { assertOptionalIsoDate, parseId, validateApproverIds } from '../lib/vali
 
 // ── Agreement versions: content, RACI, status ─────────────────────────────────
 
+/** Statuses a version may return to DRAFT from. */
+const RETURNABLE_TO_DRAFT = new Set(['UNDER_REVIEW', 'REJECTED'])
+
 export const versionRoutes = (app: BaseApp) =>
   app
   .put(
@@ -133,8 +136,10 @@ export const versionRoutes = (app: BaseApp) =>
             )
           }
         } else if (target === 'DRAFT') {
-          if (!EDITABLE_STATUSES.has(from)) {
-            throw new HttpError(409, `A ${from} version cannot return to DRAFT.`)
+          // Only a version in review (withdrawn) or a rejected one goes back to
+          // DRAFT; DRAFT -> DRAFT is not a transition.
+          if (!RETURNABLE_TO_DRAFT.has(from)) {
+            throw new HttpError(409, from === 'DRAFT' ? 'The version is already a DRAFT.' : `A ${from} version cannot return to DRAFT.`)
           }
           if (from === 'UNDER_REVIEW') await voidApprovals(conn, versionId, lookups, true)
           await conn.execute('UPDATE agreement_version SET agreement_status_id = ?, updated_at_UTC = UTC_TIMESTAMP() WHERE agreement_version_id = ?', [lookups.agreementStatuses.DRAFT, versionId])

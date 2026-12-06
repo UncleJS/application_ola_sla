@@ -16,6 +16,11 @@ import { ConfirmDialog } from '../components/layout/ConfirmDialog'
 import { Pencil, Archive, RotateCcw } from 'lucide-react'
 import type { MasterData, MasterDataKey, MasterRow } from '../lib/types'
 
+/** The fresh session token in a PUT /master/users response, if any. */
+function sessionTokenFrom(result: unknown): string | null {
+  return result && typeof result === 'object' && 'token' in result && typeof result.token === 'string' ? result.token : null
+}
+
 // ─── Type definitions ────────────────────────────────────────────────────────
 
 interface ColumnDef {
@@ -399,7 +404,7 @@ function rowId(config: EntityConfig, row: MasterRow) {
 
 export function MasterPage() {
   const { entity } = useParams<{ entity: string }>()
-  const { api, bootstrap, reloadBootstrap, isAdmin } = useApp()
+  const { api, bootstrap, reloadBootstrap, isAdmin, replaceToken } = useApp()
   const { notify } = useToast()
   const createFormRef = useRef<HTMLFormElement>(null)
   const editFormRef = useRef<HTMLFormElement>(null)
@@ -577,9 +582,14 @@ export function MasterPage() {
     setEditBusy(true)
     try {
       const bodyFn = config.editBuildBody ?? config.buildBody
-      await api.updateMaster(config.apiPath, rowId(config, editRow), bodyFn(editForm, editRow))
+      const result = await api.updateMaster(config.apiPath, rowId(config, editRow), bodyFn(editForm, editRow))
       setShowEdit(false)
-      await reloadBootstrap()
+      // Changing your own password revokes your old token; the API returns a
+      // new one. Storing it re-creates the client and reloads bootstrap, so
+      // the old client must not be used for the reload here.
+      const freshToken = sessionTokenFrom(result)
+      if (freshToken) replaceToken(freshToken)
+      else await reloadBootstrap()
       notify(`${singularTitle} saved.`)
     } catch (err) {
       setEditError((err as Error).message)

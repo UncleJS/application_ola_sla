@@ -9,6 +9,7 @@ import { initializeDatabaseOnce } from './db/migrate'
 import { pool } from './db/pool'
 import { reconcileActiveVersions } from './domain/reconcile'
 import { createApp } from './http/app'
+import { MAX_REQUEST_BODY_BYTES } from './http/schemas'
 import { utcLogStamp } from './lib/util'
 import { agreementRoutes } from './routes/agreements'
 import { approvalRoutes } from './routes/approvals'
@@ -48,6 +49,9 @@ if (shouldInitOnly) {
   setInterval(() => {
     reconcileActiveVersions().catch((error) => console.error(`${utcLogStamp()} scheduled reconcile failed`, error))
   }, 60 * 60 * 1000)
-  app.listen(API_PORT)
+  // The app answers an over-long Content-Length with a JSON 413 before reading
+  // the body. Bun's own cap (twice that) is the backstop for chunked bodies
+  // and anything bigger: Bun refuses those with a bare 413 without buffering.
+  app.listen({ port: API_PORT, maxRequestBodySize: 2 * MAX_REQUEST_BODY_BYTES })
   console.log(`${utcLogStamp()} API listening on http://127.0.0.1:${API_PORT}`)
 }

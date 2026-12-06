@@ -6,16 +6,22 @@ import { requireUser } from '../auth/guard'
 import { queryRows } from '../db/pool'
 import { getBootstrapPayload } from '../domain/readModels'
 
+/** Agreements listed on the dashboard (the full list is GET /agreements). */
+const RECENT_AGREEMENTS_LIMIT = 8
+
 export const bootstrapRoutes = (app: BaseApp) =>
   app
   .get('/bootstrap', ({ authUser }) => getBootstrapPayload(requireUser(authUser)))
   // ── Dashboard ─────────────────────────────────────────────────────────────
   .get('/dashboard/reviews', async () => {
-    const [dueReviews, pendingApprovals, missingAccountable, recentlySuperseded] = await Promise.all([
+    const [dueReviews, pendingApprovals, missingAccountable, recentlySuperseded, countRows, recentAgreements] = await Promise.all([
       queryRows('SELECT * FROM vw_due_reviews ORDER BY review_due_date ASC'),
       queryRows('SELECT * FROM vw_pending_approvals ORDER BY agreement_approval_id DESC'),
       queryRows('SELECT * FROM vw_versions_missing_accountable ORDER BY agreement_version_id DESC'),
       queryRows("SELECT * FROM vw_version_history WHERE status_code = 'SUPERSEDED' ORDER BY updated_at_UTC DESC LIMIT 20"),
+      queryRows('SELECT COUNT(*) AS agreement_count FROM vw_current_agreements'),
+      queryRows(`SELECT * FROM vw_current_agreements ORDER BY updated_at_UTC DESC LIMIT ${RECENT_AGREEMENTS_LIMIT}`),
     ])
-    return { dueReviews, pendingApprovals, missingAccountable, recentlySuperseded }
+    const agreementCount = Number(countRows[0]?.agreement_count ?? 0)
+    return { dueReviews, pendingApprovals, missingAccountable, recentlySuperseded, agreementCount, recentAgreements }
   })

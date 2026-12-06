@@ -38,15 +38,16 @@ import {
   DOCUMENT_FORMATS,
   RACI_ROLES,
 } from '@application-ola-sla/shared'
-import { redactAuditForViewer } from '../audit'
 import type { AuthUser } from '../auth/guard'
-import { db, queryRows } from '../db/pool'
+import { db } from '../db/pool'
 import { HttpError } from '../lib/errors'
 
 // ── Read models ───────────────────────────────────────────────────────────────
 
 export async function getBootstrapPayload(viewer: AuthUser) {
-  const [clients, clientAreas, teams, suppliers, categories, services, users, agreements, dueReviews, pendingApprovals, audit, measureCats, measureUnits, measureFreqs, businessUnits, teamRoles] = await Promise.all([
+  // Master data and lookups only: dashboard lists come from /dashboard/reviews
+  // and agreement lists from /agreements, so this payload stays small.
+  const [clients, clientAreas, teams, suppliers, categories, services, users, measureCats, measureUnits, measureFreqs, businessUnits, teamRoles] = await Promise.all([
     db.select().from(client).where(isNull(client.archivedAt)),
     db.select().from(clientArea).where(isNull(clientArea.archivedAt)),
     db.select().from(internalTeam).where(isNull(internalTeam.archivedAt)),
@@ -61,10 +62,6 @@ export async function getBootstrapPayload(viewer: AuthUser) {
       teamRoleId: userAccount.teamRoleId,
       isAdmin: userAccount.isAdmin,
     }).from(userAccount).where(isNull(userAccount.archivedAt)),
-    queryRows('SELECT * FROM vw_current_agreements ORDER BY updated_at_UTC DESC'),
-    queryRows('SELECT * FROM vw_due_reviews ORDER BY review_due_date ASC'),
-    queryRows('SELECT * FROM vw_pending_approvals ORDER BY agreement_approval_id DESC'),
-    db.select().from(auditLog).orderBy(desc(auditLog.auditLogId)).limit(50),
     db.select().from(measureCategory).where(isNull(measureCategory.archivedAt)),
     db.select().from(measurementUnit).where(isNull(measurementUnit.archivedAt)),
     db.select().from(measurementFrequency).where(isNull(measurementFrequency.archivedAt)),
@@ -102,12 +99,6 @@ export async function getBootstrapPayload(viewer: AuthUser) {
       measureCategories: measureCats,
       measurementUnits: measureUnits,
       measurementFrequencies: measureFreqs,
-    },
-    dashboards: {
-      agreements,
-      dueReviews,
-      pendingApprovals,
-      recentAudit: redactAuditForViewer(audit, viewer),
     },
   }
 }

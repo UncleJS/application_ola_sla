@@ -69,7 +69,7 @@ export const measureRoutes = (app: BaseApp) =>
         })),
       }
     },
-    { query: t.Object({ includeArchived: t.Optional(t.String({ maxLength: 5 })) }) },
+    { query: t.Object({ includeArchived: t.Optional(t.Union([t.Literal('true'), t.Literal('false')])) }) },
   )
   .post(
     '/agreement-versions/:agreementVersionId/measures',

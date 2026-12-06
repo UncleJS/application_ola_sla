@@ -43,12 +43,23 @@ export async function lockEditableMasterRow(conn: PoolConnection, kind: MasterKi
   return locked
 }
 
-/** 409 when the given user is the only active administrator left. */
-export async function assertNotLastActiveAdmin(conn: PoolConnection, userAccountId: number) {
+/**
+ * Lock the set of active administrators and return their ids. Any change that
+ * may remove an administrator locks this set FIRST, before its own user row:
+ * with one lock order, two admins archiving or demoting each other queue up
+ * (the second then sees it would leave no admin and gets 409) instead of
+ * deadlocking.
+ */
+export async function lockActiveAdminIds(conn: PoolConnection): Promise<Set<number>> {
   const [admins] = await conn.execute<RowDataPacket[]>(
-    'SELECT user_account_id FROM user_account WHERE is_admin = 1 AND archived_at_UTC IS NULL FOR UPDATE',
+    'SELECT user_account_id FROM user_account WHERE is_admin = 1 AND archived_at_UTC IS NULL ORDER BY user_account_id FOR UPDATE',
   )
-  const others = admins.filter((row) => Number(row.user_account_id) !== userAccountId)
+  return new Set(admins.map((row) => Number(row.user_account_id)))
+}
+
+/** 409 when removing userAccountId would leave no active administrator. */
+export function assertOtherActiveAdmin(activeAdminIds: ReadonlySet<number>, userAccountId: number) {
+  const others = [...activeAdminIds].filter((id) => id !== userAccountId)
   if (others.length === 0) {
     throw new HttpError(409, 'At least one active administrator must remain.')
   }
@@ -57,9 +68,11 @@ export async function assertNotLastActiveAdmin(conn: PoolConnection, userAccount
 export async function archiveMasterRow(kind: MasterKind, id: number, reason: string | null | undefined, actor: AuthUser) {
   const meta = MASTER[kind]
   await withTransaction(async ({ conn, tx }) => {
+    // Users: admin set first, then the row (see lockActiveAdminIds).
+    const activeAdminIds = kind === 'users' ? await lockActiveAdminIds(conn) : null
     const { raw, row } = await lockMasterRow(conn, kind, id)
     if (raw.archived_at_UTC !== null) throw new HttpError(409, 'Record is already archived.')
-    if (kind === 'users' && Number(raw.is_admin) === 1) await assertNotLastActiveAdmin(conn, id)
+    if (activeAdminIds && Number(raw.is_admin) === 1) assertOtherActiveAdmin(activeAdminIds, id)
     await conn.execute(
       `UPDATE ${meta.table} SET archived_at_UTC = UTC_TIMESTAMP(), archived_reason = ? WHERE ${meta.idColumn} = ?`,
       [reason ?? null, id],

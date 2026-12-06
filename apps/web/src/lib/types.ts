@@ -101,15 +101,10 @@ export type PendingApprovalRow = {
 
 export type MissingAccountableRow = MasterRow
 
+/** GET /bootstrap: the signed-in user, lookups and master data (dashboard lists come from /dashboard/reviews). */
 export type Bootstrap = {
   currentUser?: CurrentUser
   masterData?: MasterData
-  dashboards?: {
-    agreements?: CurrentAgreementRow[]
-    dueReviews?: DueReviewRow[]
-    pendingApprovals?: PendingApprovalRow[]
-    missingAccountable?: MissingAccountableRow[]
-  }
 }
 
 // ── Agreements ─────────────────────────────────────────────────────────────
@@ -212,6 +207,10 @@ export type DashboardReviews = {
   pendingApprovals?: PendingApprovalRow[]
   missingAccountable?: MissingAccountableRow[]
   recentlySuperseded?: MasterRow[]
+  /** Number of current (non-archived) agreements. */
+  agreementCount?: number
+  /** The 8 most recently updated agreements. */
+  recentAgreements?: CurrentAgreementRow[]
 }
 
 /**

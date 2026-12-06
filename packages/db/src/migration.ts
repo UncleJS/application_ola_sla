@@ -14,6 +14,8 @@ export type MigrationGuard =
   | { kind: 'fkDeleteRuleIsNot'; table: string; constraint: string; deleteRule: string }
   /** Probe query returns no rows. */
   | { kind: 'noRows'; sql: string }
+  /** Column exists and its collation differs from collation (e.g. 'utf8mb4_bin'). */
+  | { kind: 'columnCollationIsNot'; table: string; column: string; collation: string }
 
 /**
  * A migration step is either a plain SQL string (always executed, must be
@@ -29,9 +31,21 @@ export type MigrationGuard =
  *   column existence, FK delete rule).
  * - `logAffected` — a data-repair step: when it changes rows, the runner logs
  *   this label with the number of affected rows.
+ * - `nonFatal` — a best-effort data step derived from user data (the default
+ *   business unit per client): if it fails, the runner logs the error and
+ *   carries on, so bad legacy data cannot stop the API from starting.
+ *   Schema changes, constant lookup seeds and data copies that precede a
+ *   DROP COLUMN stay fatal; after migrating, the runner also checks that the
+ *   REQUIRED_LOOKUP_CODES exist and refuses to start otherwise.
  *
- * The runner never suppresses SQL errors: a failing step aborts startup.
+ * A `task` step names a data migration the runner performs in code (for work
+ * SQL cannot do, such as Unicode normalisation).
+ *
+ * Apart from `nonFatal` steps the runner never suppresses SQL errors: a
+ * failing step aborts startup.
  */
+export type MigrationTask = 'normalizeUserEmails'
+
 export type MigrationStep =
   | string
   | {
@@ -40,7 +54,25 @@ export type MigrationStep =
       skipIfRowsExist?: string
       when?: MigrationGuard[]
       logAffected?: string
+      nonFatal?: boolean
     }
+  | { task: MigrationTask }
+
+/** Wrap a best-effort data step so a failure is logged instead of stopping startup. */
+const seed = (sql: string): MigrationStep => ({ sql, nonFatal: true })
+
+/**
+ * Lookup codes the API relies on by name (workflow statuses, RACI letters,
+ * agreement types, document formats). A database without any of them is a
+ * broken install: the API refuses to start and names what is missing.
+ */
+export const REQUIRED_LOOKUP_CODES: ReadonlyArray<{ table: string; column: string; codes: readonly string[] }> = [
+  { table: 'agreement_type', column: 'type_code', codes: ['SLA', 'OLA'] },
+  { table: 'agreement_status', column: 'status_code', codes: ['DRAFT', 'UNDER_REVIEW', 'APPROVED', 'ACTIVE', 'REJECTED', 'RETIRED', 'SUPERSEDED'] },
+  { table: 'approval_status', column: 'status_code', codes: ['PENDING', 'APPROVED', 'REJECTED', 'RETURNED_FOR_REWORK'] },
+  { table: 'raci_role', column: 'role_code', codes: ['R', 'A', 'C', 'I'] },
+  { table: 'document_format', column: 'format_code', codes: ['MARKDOWN', 'HTML', 'TEXT'] },
+]
 
 const fkMissing = (table: string, constraint: string): MigrationGuard[] => [
   { kind: 'constraintMissing', table, constraint },
@@ -162,13 +194,13 @@ export const migrationStatements: MigrationStep[] = [
   `CREATE TABLE IF NOT EXISTS user_account (
     user_account_id INT AUTO_INCREMENT PRIMARY KEY,
     full_name VARCHAR(255) NOT NULL,
-    email_address VARCHAR(255) NOT NULL,
+    email_address VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
     password_hash VARCHAR(255) NOT NULL,
     internal_team_id INT NULL,
     is_admin TINYINT(1) NOT NULL DEFAULT 0,
     archived_at_UTC DATETIME NULL,
     archived_reason VARCHAR(255) NULL,
-    email_address_active VARCHAR(255) GENERATED ALWAYS AS (CASE WHEN archived_at_UTC IS NULL THEN email_address ELSE NULL END) STORED,
+    email_address_active VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin GENERATED ALWAYS AS (CASE WHEN archived_at_UTC IS NULL THEN email_address ELSE NULL END) STORED,
     created_at_UTC DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at_UTC DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     UNIQUE KEY uq_user_email_active (email_address_active),
@@ -580,6 +612,42 @@ export const migrationStatements: MigrationStep[] = [
   `CREATE UNIQUE INDEX IF NOT EXISTS uq_user_email_active ON user_account (email_address_active)`,
   `ALTER TABLE user_account CHANGE COLUMN IF EXISTS created_at created_at_UTC DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP`,
   `ALTER TABLE user_account CHANGE COLUMN IF EXISTS updated_at updated_at_UTC DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP`,
+  // When the password last changed (UTC, millisecond precision), for audit.
+  // NULL = never changed since the column was added.
+  `ALTER TABLE user_account ADD COLUMN IF NOT EXISTS password_changed_UTC DATETIME(3) NULL`,
+  // Session revocation: every password change increments token_version in the
+  // same transaction, and a token is only accepted while it carries the
+  // current value (claim `tv`).
+  `ALTER TABLE user_account ADD COLUMN IF NOT EXISTS token_version INT NOT NULL DEFAULT 0`,
+
+  // ── E-mail addresses: one canonical form, compared byte-for-byte ──────────
+  // 1. The runner rewrites every stored address to trim + NFC + lower-case.
+  //    It first checks that no two active accounts share a canonical address
+  //    and stops startup with the clashing ids if they do (an admin must
+  //    archive or rename one of them; nothing is merged silently).
+  { task: 'normalizeUserEmails' },
+  // 2. Switch email_address (and the generated active copy behind the unique
+  //    key) from the accent/case-insensitive default collation to utf8mb4_bin,
+  //    so "josé@x" and "jose@x" are different addresses. The generated column
+  //    and its index are dropped and re-added; each step is guarded so a
+  //    crash part-way is repaired on the next start.
+  {
+    sql: `DROP INDEX uq_user_email_active ON user_account`,
+    when: [
+      { kind: 'columnCollationIsNot', table: 'user_account', column: 'email_address_active', collation: 'utf8mb4_bin' },
+      { kind: 'indexExists', table: 'user_account', index: 'uq_user_email_active' },
+    ],
+  },
+  {
+    sql: `ALTER TABLE user_account DROP COLUMN email_address_active`,
+    when: [{ kind: 'columnCollationIsNot', table: 'user_account', column: 'email_address_active', collation: 'utf8mb4_bin' }],
+  },
+  {
+    sql: `ALTER TABLE user_account MODIFY COLUMN email_address VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL`,
+    when: [{ kind: 'columnCollationIsNot', table: 'user_account', column: 'email_address', collation: 'utf8mb4_bin' }],
+  },
+  `ALTER TABLE user_account ADD COLUMN IF NOT EXISTS email_address_active VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin GENERATED ALWAYS AS (CASE WHEN archived_at_UTC IS NULL THEN email_address ELSE NULL END) STORED`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS uq_user_email_active ON user_account (email_address_active)`,
 
   // agreement
   { sql: `ALTER TABLE agreement DROP COLUMN IF EXISTS agreement_code_active`, onlyIfColumnExists: { table: 'agreement', column: 'archived_at' } },
@@ -854,14 +922,17 @@ export const migrationStatements: MigrationStep[] = [
     ('QUARTERLY', 'Quarterly'),
     ('ANNUALLY', 'Annually')`,
 
-  // Seed one default BU per active client (idempotent — only inserts if no BU for that client yet)
-  `INSERT INTO business_unit (client_id, bu_name, bu_code)
+  // Seed one default BU per active client (idempotent — only inserts if no BU for that client yet).
+  // Values are cut to fit: bu_name is VARCHAR(200) and ' - Default BU' takes 13
+  // characters, so at most 187 come from the (up to 255 character) client name;
+  // bu_code is VARCHAR(50): 40 + '-default'.
+  seed(`INSERT INTO business_unit (client_id, bu_name, bu_code)
     SELECT c.client_id,
-           CONCAT(c.client_name, ' - Default BU'),
+           CONCAT(LEFT(c.client_name, 187), ' - Default BU'),
            CONCAT(SUBSTR(c.client_code, 1, 40), '-default')
     FROM client c
     WHERE c.archived_at_UTC IS NULL
       AND NOT EXISTS (
         SELECT 1 FROM business_unit b WHERE b.client_id = c.client_id
-      )`,
+      )`),
 ]

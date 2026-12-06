@@ -18,11 +18,13 @@ import {
 } from '@application-ola-sla/db'
 import { writeAudit } from '../audit'
 import { requireUser } from '../auth/guard'
+import { signSessionToken } from '../auth/jwt'
 import { hashPassword } from '../auth/login'
 import { db } from '../db/pool'
-import { assertNotLastActiveAdmin, lockEditableMasterRow, masterWrite } from '../domain/master'
+import { assertOtherActiveAdmin, lockActiveAdminIds, lockEditableMasterRow, masterWrite } from '../domain/master'
 import type { BaseApp } from '../http/app'
-import { Id, Name, OptId, OptStr, OptText, Password } from '../http/schemas'
+import { Email, Id, Name, OptId, OptStr, OptText, Password } from '../http/schemas'
+import { normalizeEmail } from '../lib/text'
 import { extractInsertId, keepIfOmitted } from '../lib/util'
 import { assertPasswordPolicy, parseId } from '../lib/validation'
 import {
@@ -160,13 +162,13 @@ const userRoutes = (app: BaseApp) =>
         const userAccountId = await masterWrite(async ({ tx }) => {
           const id = extractInsertId(await tx.insert(userAccount).values({
             fullName: body.fullName,
-            emailAddress: body.emailAddress.trim(),
+            emailAddress: normalizeEmail(body.emailAddress),
             passwordHash,
             internalTeamId: body.internalTeamId ?? null,
             teamRoleId: body.teamRoleId ?? null,
             isAdmin: body.isAdmin ? 1 : 0,
           }))
-          await writeAudit(tx, 'user_account', id, 'CREATE', actor.userAccountId, null, body)
+          await writeAudit(tx, 'user_account', id, 'CREATE', actor.userAccountId, null, { ...body, emailAddress: normalizeEmail(body.emailAddress) })
           return id
         })
         set.status = 201
@@ -175,7 +177,7 @@ const userRoutes = (app: BaseApp) =>
       {
         body: t.Object({
           fullName: Name(255),
-          emailAddress: Name(255),
+          emailAddress: Email,
           password: Password,
           internalTeamId: OptId,
           teamRoleId: OptId,
@@ -183,38 +185,59 @@ const userRoutes = (app: BaseApp) =>
         }),
       },
     )
-    .put('/master/users/:id', async ({ params, body, authUser }) => {
+    .put('/master/users/:id', async ({ params, body, authUser, jwt }) => {
       const actor = requireUser(authUser)
       const id = parseId(params.id)
       if (body.password) assertPasswordPolicy(body.password)
       const passwordHash = body.password ? await hashPassword(body.password) : null
-      await masterWrite(async ({ conn, tx }) => {
+      const newTokenVersion = await masterWrite(async ({ conn, tx }) => {
+        // A possible demotion locks the admin set before the user row (one lock order).
+        const activeAdminIds = body.isAdmin === false ? await lockActiveAdminIds(conn) : null
         const { raw, row: old } = await lockEditableMasterRow(conn, 'users', id)
         const demoting = body.isAdmin === false && Number(raw.is_admin) === 1
-        if (demoting) await assertNotLastActiveAdmin(conn, id)
+        if (demoting && activeAdminIds) assertOtherActiveAdmin(activeAdminIds, id)
 
         const updates: Partial<typeof userAccount.$inferInsert> = {
           fullName: body.fullName,
-          emailAddress: body.emailAddress.trim(),
+          emailAddress: normalizeEmail(body.emailAddress),
           ...keepIfOmitted({ teamRoleId: body.teamRoleId }),
           updatedAt: sql`UTC_TIMESTAMP()` as never,
         }
         // Omitted fields stay unchanged; explicit null clears them.
         if (body.internalTeamId !== undefined) updates.internalTeamId = body.internalTeamId
         if (body.isAdmin !== undefined) updates.isAdmin = body.isAdmin ? 1 : 0
-        if (passwordHash) updates.passwordHash = passwordHash
+        if (passwordHash) {
+          updates.passwordHash = passwordHash
+          // Revokes every token issued so far (the guard requires an exact
+          // match), atomically with the new hash in this transaction.
+          updates.tokenVersion = sql`${userAccount.tokenVersion} + 1` as never
+          // Audit only: when the password last changed (UTC).
+          updates.passwordChangedAt = sql`UTC_TIMESTAMP(3)` as never
+        }
         await tx.update(userAccount).set(updates).where(eq(userAccount.userAccountId, id))
         await writeAudit(tx, 'user_account', id, 'UPDATE', actor.userAccountId, old, {
           ...body,
+          emailAddress: normalizeEmail(body.emailAddress),
           password: undefined,
           passwordChanged: Boolean(passwordHash),
         })
+        if (!passwordHash) return null
+        const [fresh] = await tx
+          .select({ tokenVersion: userAccount.tokenVersion })
+          .from(userAccount)
+          .where(eq(userAccount.userAccountId, id))
+        return fresh.tokenVersion
       })
+      // Changing your own password revokes your session too: hand back a token
+      // for the new version so the caller stays signed in.
+      if (newTokenVersion !== null && id === actor.userAccountId) {
+        return { ok: true, token: await signSessionToken(jwt, { userAccountId: id, tokenVersion: newTokenVersion }) }
+      }
       return { ok: true }
     }, {
       body: t.Object({
         fullName: Name(255),
-        emailAddress: Name(255),
+        emailAddress: Email,
         password: t.Optional(t.Nullable(t.Union([t.Literal(''), Password]))),
         teamRoleId: OptId,
         internalTeamId: OptId,

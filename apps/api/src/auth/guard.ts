@@ -37,11 +37,15 @@ export async function loadAuthUser(
       isAdmin: userAccount.isAdmin,
       internalTeamId: userAccount.internalTeamId,
       archivedAt: userAccount.archivedAt,
+      tokenVersion: userAccount.tokenVersion,
     })
     .from(userAccount)
     .where(eq(userAccount.userAccountId, userAccountId))
     .limit(1)
   if (!row || row.archivedAt !== null) return null
+  const version = checkTokenVersion(payload, row.tokenVersion)
+  if (version === 'invalid') return null
+  if (version === 'revoked') throw new HttpError(401, TOKEN_REVOKED_MESSAGE)
 
   return {
     userAccountId: row.userAccountId,
@@ -52,8 +56,30 @@ export async function loadAuthUser(
   }
 }
 
-/** Routes reachable without a token (matched on the registered route pattern). */
-export const PUBLIC_ROUTES = new Set(['/health', '/auth/login', '/openapi.json', '/docs', '/docs/json'])
+/** 401 message for a token that a password change has revoked. */
+export const TOKEN_REVOKED_MESSAGE = 'Your password was changed; sign in again.'
+
+/**
+ * Compare the token's version claim (`tv`) with the user's token_version.
+ * Every password change increments the version in the same transaction as the
+ * new hash, so all tokens issued before it stop working, however the login
+ * and the change interleave (no clock involved).
+ * - 'ok': exact match.
+ * - 'revoked': a valid version that is no longer current.
+ * - 'invalid': no usable claim (e.g. a token from before this claim existed).
+ */
+export function checkTokenVersion(payload: Record<string, unknown>, currentVersion: number): 'ok' | 'revoked' | 'invalid' {
+  const claimed = payload.tv
+  if (typeof claimed !== 'number' || !Number.isInteger(claimed) || claimed < 0) return 'invalid'
+  return claimed === Number(currentVersion) ? 'ok' : 'revoked'
+}
+
+/**
+ * Routes reachable without a token (matched on the registered route pattern).
+ * The docs page renders the hand-written spec from /openapi.json, so the
+ * spec Elysia infers at /docs/json is not needed and stays behind auth.
+ */
+export const PUBLIC_ROUTES = new Set(['/health', '/auth/login', '/openapi.json', '/docs'])
 /** Read routes that still require an administrator. */
 export const ADMIN_READ_ROUTES = new Set(['/master/archived'])
 

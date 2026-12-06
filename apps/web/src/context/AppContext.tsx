@@ -96,6 +96,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [api])
 
+  const replaceToken = useCallback((fresh: string) => {
+    try {
+      localStorage.setItem('agreement-token', fresh)
+    } catch {
+      // Storage unavailable: keep the session in memory only.
+    }
+    setToken(fresh)
+  }, [])
+
   const entityOptions = useCallback((type: StakeholderType): { id: string; label: string }[] => {
     if (!bootstrap) return []
     switch (type) {
@@ -118,9 +127,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setError,
     login,
     logout,
+    replaceToken,
     reloadBootstrap,
     entityOptions,
-  }), [token, user, sessionEndReason, bootstrap, api, busy, error, login, logout, reloadBootstrap, entityOptions])
+  }), [token, user, sessionEndReason, bootstrap, api, busy, error, login, logout, replaceToken, reloadBootstrap, entityOptions])
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>
 }

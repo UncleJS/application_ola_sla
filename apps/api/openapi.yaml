@@ -21,7 +21,22 @@ info:
     per 15 minutes (any e-mail address), and per account (e-mail address, across
     all IPs) 5 free failed attempts followed by an exponential backoff of 1 s,
     2 s, 4 s ... capped at 15 minutes. A successful login resets the account's
-    backoff; an account with no failures for an hour starts over.
+    backoff; an account with no failures for an hour starts over. The per-account
+    budget is keyed on the e-mail address folded for case, accents and
+    surrounding spaces, so `Victim@x`, ` victim@x ` and `víctim@x` share one budget.
+
+    **E-mail addresses** are stored and looked up in one canonical form: trimmed,
+    Unicode NFC and lower-case. Accents are significant (`josé@x` and `jose@x` are
+    different accounts); letter case and surrounding spaces are not. The 255-character
+    limit applies to the canonical form too (`422` otherwise, also on login).
+
+    **Password changes revoke tokens:** every token carries the user's token
+    version (claim `tv`). Changing a user's password (`PUT /master/users/{userId}`
+    with a new `password`) increments that version in the same transaction as the
+    new hash, so every token issued before the change, including logins that raced
+    it, gets `401` with the message `Your password was changed; sign in again.`
+    A token without a `tv` claim gets the generic `401 Unauthorized`. When you change
+    your own password, the response carries a fresh `token` that replaces your old one.
 
     **Authorization:**
     - `/master/*` mutations (create, update, archive, restore) and `GET /master/archived`
@@ -41,6 +56,31 @@ info:
     (`error` repeats `message` for older clients). Database constraint errors are
     mapped to generic messages: duplicate key → `409`, unknown referenced id → `422`.
     Request validation failures (lengths, formats, ranges, password policy) are `422`.
+    - `400`: malformed JSON, or a body nested deeper than 32 levels.
+    - `413`: a `Content-Length` over 5,048,576 bytes (4,000,000 + 1 MiB) is refused before
+      the body is read, with the usual error body. Bodies over twice that limit
+      (or chunked bodies over it) are cut off by the HTTP server with a bare
+      `413` and no body.
+    - `415`: a `POST`, `PUT` or `PATCH` with a non-empty body whose
+      `Content-Type` is not `application/json` (form, multipart, text). An empty
+      body is accepted with any content type.
+    - `503` with `Retry-After`: the database is unreachable or too slow (connect
+      timeout 5 s, query timeout 8 s), or a write lost a deadlock / lock wait
+      three times in a row (each transaction is retried automatically first).
+
+    **Text fields:** lengths count Unicode characters (code points), as MariaDB
+    does: 255 emoji fit a 255-character field. Required text may not be blank
+    (whitespace only). Text containing an unpaired UTF-16 surrogate (`"\ud800"`)
+    is not valid Unicode and is rejected anywhere in the body or query (`422`).
+    Long-text fields (`notes`, descriptions, `summaryOfChanges`, ...) also hold
+    at most 65,535 bytes in UTF-8 (`422`).
+
+    **Decimals:** `targetValue` / `thresholdValue` given as JSON numbers may have
+    at most 15 significant digits; larger values may already have been rounded
+    by the JSON parser and are rejected (`422`). Send them as strings
+    (`"12345678901234.5678"`) to keep every digit.
+
+    **Caching:** every API response carries `Cache-Control: no-store`.
 
     **Dates and times:** date-only fields (`effectiveFrom`, `reviewDueDate`, ...)
     are `yyyy-MM-dd` strings, validated strictly (real calendar dates). Datetimes
@@ -104,7 +144,9 @@ info:
 
     **Ids:** every id and other integer field (`sortOrder`, `limit`, `offset`) must
     be a whole number; fractions such as `1.5` are rejected with `422`. Numeric
-    strings (`"2"`) are still accepted.
+    strings (`"2"`) are still accepted in JSON bodies. The `limit` and `offset`
+    query parameters must be plain decimal digits: `0x10`, `1e3`, `-1` or `+5`
+    are `422`.
 servers:
   - url: http://127.0.0.1:10201
 security:
@@ -122,10 +164,34 @@ paths:
     get:
       tags: [Bootstrap]
       summary: Health check
+      description: Probes the database (`SELECT 1`, 3 s timeout).
       security: []
       responses:
         '200':
-          description: OK
+          description: The API and its database are up
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, timestamp]
+                properties:
+                  ok: { type: boolean, const: true }
+                  timestamp: { type: string, format: date-time }
+        '503':
+          description: The database is unreachable, failing or too slow
+          headers:
+            Retry-After:
+              description: Seconds to wait before probing again
+              schema: { type: integer }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, timestamp, message]
+                properties:
+                  ok: { type: boolean, const: false }
+                  timestamp: { type: string, format: date-time }
+                  message: { type: string }
   /auth/login:
     post:
       tags: [Auth]
@@ -174,8 +240,10 @@ paths:
         `currentUser` is the authenticated user (same shape as the login `user`).
         Admins get every field of `masterData.users`. For non-admins each user
         other than themselves only has `userAccountId`, `fullName`,
-        `internalTeamId` and `teamRoleId` (no e-mail address or admin flag), and
-        audit rows about user accounts have their data redacted.
+        `internalTeamId` and `teamRoleId` (no e-mail address or admin flag).
+        The payload holds `currentUser`, `lookups` and `masterData` only; dashboard
+        lists come from `GET /dashboard/reviews` and the agreement list from
+        `GET /agreements`.
       responses:
         '200':
           description: Bootstrap data
@@ -954,7 +1022,18 @@ paths:
               $ref: '#/components/schemas/UserUpdateRequest'
       responses:
         '200':
-          description: Updated
+          description: |
+            Updated. When the caller changed their own password, `token` is a fresh
+            session token: the caller's previous token is revoked, so the client must
+            store and use this one.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: { type: boolean, const: true }
+                  token: { type: string, description: Only present when the caller changed their own password. }
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1524,7 +1603,8 @@ paths:
           (`422`, the version would be superseded immediately on approval; an
           equal date is allowed). Earlier approvals are voided and a new PENDING
           round is created.
-        - DRAFT: allowed from UNDER_REVIEW or REJECTED. Pending approvals are voided.
+        - DRAFT: allowed from UNDER_REVIEW or REJECTED only (DRAFT → DRAFT is
+          `409`). Pending approvals are voided.
         - RETIRED: allowed from any status except RETIRED and SUPERSEDED (APPROVED
           and ACTIVE included). See the API description for how `currentVersionId`
           is repointed. `comment` is stored in the audit log.
@@ -1786,9 +1866,28 @@ paths:
     get:
       tags: [Dashboard]
       summary: Return review, approval, supersession, and RACI dashboard data
+      description: |
+        - `dueReviews`, `pendingApprovals`: open review and approval work.
+        - `missingAccountable`: versions without exactly one Accountable RACI.
+        - `recentlySuperseded`: the 20 most recently superseded versions.
+        - `agreementCount`: number of current (non-archived) agreements.
+        - `recentAgreements`: the 8 most recently updated agreements (same rows
+          as `GET /agreements`).
       responses:
         '200':
           description: Dashboard data
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [dueReviews, pendingApprovals, missingAccountable, recentlySuperseded, agreementCount, recentAgreements]
+                properties:
+                  dueReviews: { type: array, items: { type: object } }
+                  pendingApprovals: { type: array, items: { type: object } }
+                  missingAccountable: { type: array, items: { type: object } }
+                  recentlySuperseded: { type: array, items: { type: object } }
+                  agreementCount: { type: integer, minimum: 0 }
+                  recentAgreements: { type: array, maxItems: 8, items: { type: object } }
         '401':
           $ref: '#/components/responses/Unauthorized'
   /audit:
@@ -1815,7 +1914,10 @@ components:
       bearerFormat: JWT
   responses:
     Unauthorized:
-      description: Missing, invalid or expired token, or the user is archived
+      description: |
+        Missing, invalid or expired token, or the user is archived (`Unauthorized`).
+        A token revoked by a password change gets the message
+        `Your password was changed; sign in again.`
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorResponse' }
@@ -1885,14 +1987,14 @@ components:
       name: limit
       in: query
       required: false
-      schema: { type: integer, minimum: 1, maximum: 1000 }
-      description: Maximum number of rows to return (`/agreements` default 500, max 1000; `/audit` default 200, max 500)
+      schema: { type: string, pattern: '^[0-9]*$' }
+      description: Maximum number of rows to return, as plain decimal digits (`/agreements` default 500, 1-1000; `/audit` default 200, 1-500)
     Offset:
       name: offset
       in: query
       required: false
-      schema: { type: integer, minimum: 0, maximum: 1000000, default: 0 }
-      description: Number of rows to skip
+      schema: { type: string, pattern: '^[0-9]*$', default: '0' }
+      description: Number of rows to skip, as plain decimal digits (0-1000000)
   schemas:
     ErrorResponse:
       type: object
@@ -2011,7 +2113,7 @@ components:
       required: [fullName, emailAddress, password]
       properties:
         fullName: { type: string, minLength: 1, maxLength: 255 }
-        emailAddress: { type: string, minLength: 1, maxLength: 255 }
+        emailAddress: { type: string, minLength: 1, maxLength: 255, description: "Stored trimmed, Unicode NFC and lower-case; must also be at most 255 characters in that form (lower-casing can lengthen some letters, e.g. İ), else 422. Another active account with the same address is 409." }
         password: { $ref: '#/components/schemas/Password' }
         internalTeamId: { type: [integer, 'null'], minimum: 1, description: "Team this user belongs to" }
         teamRoleId: { type: [integer, 'null'], minimum: 1, description: "Role within the team (Snr Manager, Manager, etc.)" }
@@ -2022,10 +2124,12 @@ components:
       description: |
         `internalTeamId`, `teamRoleId` and `isAdmin` are optional: omitted keeps the
         stored value, `null` clears the team or team role. Demoting the last active admin is
-        `409`. `password` empty or null keeps the current password.
+        `409`. `password` empty or null keeps the current password; a new password
+        revokes every token issued to that user before the change (`401`); when you
+        change your own password the response carries a fresh `token`.
       properties:
         fullName: { type: string, minLength: 1, maxLength: 255 }
-        emailAddress: { type: string, minLength: 1, maxLength: 255 }
+        emailAddress: { type: string, minLength: 1, maxLength: 255, description: "Stored trimmed, Unicode NFC and lower-case; must also be at most 255 characters in that form (lower-casing can lengthen some letters, e.g. İ), else 422. Another active account with the same address is 409." }
         password:
           oneOf:
             - $ref: '#/components/schemas/Password'
@@ -2085,7 +2189,11 @@ components:
     RaciAssignment:
       type: object
       required: [roleCode]
-      description: "At least one target (internalTeamId, clientId, or supplierId) must be set. userAccountId is NOT accepted."
+      description: >-
+        Exactly one target (internalTeamId, clientId, or supplierId) must be set
+        (`422` for none or several). userAccountId is NOT accepted. A list may not
+        give the same role to the same target twice (`422`) and needs exactly one
+        `A` (Accountable).
       properties:
         roleCode: { type: string, enum: [R, A, C, I] }
         internalTeamId: { type: [integer, 'null'], minimum: 1 }
@@ -2095,6 +2203,11 @@ components:
     PartyLink:
       type: object
       required: [partyType, roleLabel]
+      description: >-
+        Exactly one target must be set and it must match `partyType`: CLIENT →
+        `clientId`, SUPPLIER → `supplierId`, TEAM → `internalTeamId` (`422`
+        otherwise). The same target may not be listed twice with the same
+        `roleLabel` (compared ignoring case and surrounding spaces, `422`).
       properties:
         partyType: { type: string, enum: [CLIENT, SUPPLIER, TEAM] }
         roleLabel: { type: string, minLength: 1, maxLength: 100 }
@@ -2147,7 +2260,11 @@ components:
       type: object
       properties:
         sourceVersionId: { type: [integer, 'null'], minimum: 1, description: Must belong to the agreement (`422`) }
-        versionTitle: { type: [string, 'null'], maxLength: 255 }
+        versionTitle:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 255
+          description: Omitted or `null` derives "<source title> (Draft N)"; a given title must not be blank (`422`).
         summaryOfChanges: { type: [string, 'null'], maxLength: 65535 }
     AgreementVersionUpdateRequest:
       type: object
