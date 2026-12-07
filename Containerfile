@@ -20,14 +20,16 @@ RUN microdnf install -y bash curl tar gzip unzip git shadow-utils findutils && \
     rm -rf /tmp/bun.zip /tmp/bun-linux-x64 && \
     bun --version && \
     useradd --uid 1000 --create-home --shell /bin/bash app && \
-    mkdir -p /workspace /opt/bootstrap/workspace && \
-    chown app:app /workspace /opt/bootstrap/workspace && \
+    mkdir -p /workspace /opt/bootstrap/workspace /data/attachments && \
+    chown app:app /workspace /opt/bootstrap/workspace /data/attachments && \
+    chmod 0750 /data/attachments && \
     microdnf clean all
 
 COPY --chown=app:app . /opt/bootstrap/workspace
 
-# Non-root from here on. /workspace is owned by "app" in the image, so a fresh named
-# volume mounted there inherits that ownership (Podman copies it up on first use).
+# Non-root from here on. /workspace and /data/attachments are owned by "app" in the
+# image, so a fresh named volume mounted there inherits that ownership (Podman copies
+# it up on first use).
 USER app
 ENV HOME=/home/app
 WORKDIR /workspace

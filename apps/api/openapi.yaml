@@ -57,10 +57,11 @@ info:
     mapped to generic messages: duplicate key → `409`, unknown referenced id → `422`.
     Request validation failures (lengths, formats, ranges, password policy) are `422`.
     - `400`: malformed JSON, or a body nested deeper than 32 levels.
+    - `411`: a JSON body sent without a `Content-Length` (chunked) is refused.
     - `413`: a `Content-Length` over 5,048,576 bytes (4,000,000 + 1 MiB) is refused before
-      the body is read, with the usual error body. Bodies over twice that limit
-      (or chunked bodies over it) are cut off by the HTTP server with a bare
-      `413` and no body.
+      the body is read, with the usual error body and `Connection: close`
+      (attachment uploads have their own limit). Bodies over the HTTP server's
+      own cap (about 22 MiB) are cut off with a bare `413` and no body.
     - `415`: a `POST`, `PUT` or `PATCH` with a non-empty body whose
       `Content-Type` is not `application/json` (form, multipart, text). An empty
       body is accepted with any content type.
@@ -158,6 +159,7 @@ tags:
   - name: Agreements
   - name: Measures
   - name: Measure Results
+  - name: Attachments
   - name: Dashboard
   - name: Audit
 paths:
@@ -2383,6 +2385,194 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/ValidationError'
+  /agreement-versions/{agreementVersionId}/attachments:
+    get:
+      tags: [Attachments]
+      summary: List a version's attachments
+      description: |
+        Newest first. Any signed-in user may list. Archived attachments are
+        included only with `includeArchived=true`. `canUpload` says whether the
+        caller may upload (admin or owning team, agreement not archived).
+      parameters:
+        - $ref: '#/components/parameters/AgreementVersionId'
+        - name: includeArchived
+          in: query
+          required: false
+          schema: { type: string, enum: ['true', 'false'], default: 'false' }
+      responses:
+        '200':
+          description: Attachments
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttachmentList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    post:
+      tags: [Attachments]
+      summary: Upload an attachment (multipart)
+      description: |
+        Admins or members of the owning team; any version status, but not on an
+        archived agreement (`409`). The body is `multipart/form-data` with
+        exactly one part named `file`, and must declare its `Content-Length`
+        (`411` otherwise).
+
+        - At most 20 MiB per file (`413`); an empty file is `422`.
+        - The type is judged from the file's bytes, never from the client's
+          content type or the name: PDF (`%PDF-`), PNG, JPEG, and Word / Excel
+          (`.docx`, `.xlsx`: an OOXML ZIP package). Macro-enabled packages and
+          anything else are `422`.
+        - The name is cleaned (last path segment, no control, invisible or
+          reserved characters, at most 255 characters) and must end in an
+          extension that matches the content (`422`), e.g. a PDF must be `.pdf`.
+        - The file is stored once under its SHA-256 on the attachments volume.
+          The same content twice among a version's active attachments is `409`.
+      parameters:
+        - $ref: '#/components/parameters/AgreementVersionId'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary, description: 'The file (at most 20 MiB)' }
+      responses:
+        '201':
+          description: Uploaded. Returns the new id and the version's active attachments.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/AttachmentList'
+                  - type: object
+                    required: [agreementAttachmentId]
+                    properties:
+                      agreementAttachmentId: { type: integer }
+        '400':
+          description: The multipart body could not be read
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '411':
+          description: No Content-Length header
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '413':
+          description: The file (or the request) is larger than allowed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '415':
+          description: The body is not multipart/form-data
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /attachments/{attachmentId}/download:
+    get:
+      tags: [Attachments]
+      summary: Download an attachment
+      description: |
+        Any signed-in user may download an active attachment; archived ones
+        only admins and the owning team (`403`). Always sent as
+        `Content-Disposition: attachment` with a sanitised ASCII `filename` and
+        the exact name in `filename*` (UTF-8), the type sniffed at upload,
+        `X-Content-Type-Options: nosniff` and a sandboxing
+        `Content-Security-Policy`. `404` when the stored file is missing.
+      parameters:
+        - $ref: '#/components/parameters/AttachmentId'
+      responses:
+        '200':
+          description: The file
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+          content:
+            application/pdf: { schema: { type: string, format: binary } }
+            application/vnd.openxmlformats-officedocument.wordprocessingml.document: { schema: { type: string, format: binary } }
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet: { schema: { type: string, format: binary } }
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /attachments/{attachmentId}/archive:
+    post:
+      tags: [Attachments]
+      summary: Archive an attachment
+      description: |
+        Admins or the owning team, agreement not archived. The file is kept.
+        Archiving an archived attachment is `409`. Returns the version's
+        attachments, archived ones included.
+      parameters:
+        - $ref: '#/components/parameters/AttachmentId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArchiveRequest'
+      responses:
+        '200':
+          description: Archived
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttachmentList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /attachments/{attachmentId}/restore:
+    post:
+      tags: [Attachments]
+      summary: Restore an archived attachment
+      description: |
+        `409` when the attachment is not archived, or the same file is now
+        attached (active) to the version. Returns the version's attachments,
+        archived ones included.
+      parameters:
+        - $ref: '#/components/parameters/AttachmentId'
+      responses:
+        '200':
+          description: Restored
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttachmentList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /dashboard/reviews:
     get:
       tags: [Dashboard]
@@ -2539,6 +2729,11 @@ components:
       schema: { type: integer, minimum: 1 }
     ResultId:
       name: resultId
+      in: path
+      required: true
+      schema: { type: integer, minimum: 1 }
+    AttachmentId:
+      name: attachmentId
       in: path
       required: true
       schema: { type: integer, minimum: 1 }
@@ -3095,6 +3290,32 @@ components:
         createdAt: { type: string, format: date-time }
         archivedAt: { type: [string, 'null'], format: date-time }
         archivedReason: { type: [string, 'null'] }
+    Attachment:
+      type: object
+      required: [agreementAttachmentId, agreementVersionId, fileName, uploadedByUserId, uploadedAt]
+      properties:
+        agreementAttachmentId: { type: integer }
+        agreementVersionId: { type: integer }
+        fileName: { type: string, maxLength: 255, description: Sanitised display name }
+        mimeType: { type: [string, 'null'], description: The type sniffed from the content }
+        sizeBytes: { type: [integer, 'null'] }
+        sha256: { type: [string, 'null'], pattern: '^[0-9a-f]{64}$' }
+        uploadedByUserId: { type: integer }
+        uploadedByName: { type: [string, 'null'] }
+        uploadedAt: { type: string, format: date-time }
+        archivedAt: { type: [string, 'null'], format: date-time }
+        archivedReason: { type: [string, 'null'] }
+    AttachmentList:
+      type: object
+      required: [agreementVersionId, canUpload, maxSizeBytes, allowedExtensions, items]
+      properties:
+        agreementVersionId: { type: integer }
+        canUpload: { type: boolean, description: The caller may upload (and archive / restore) }
+        maxSizeBytes: { type: integer, example: 20971520 }
+        allowedExtensions: { type: array, items: { type: string }, example: [pdf, docx, xlsx, png, jpg, jpeg] }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Attachment' }
     MeasureResults:
       type: object
       required: [measure, items]

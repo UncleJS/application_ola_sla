@@ -9,7 +9,7 @@
 [![OpenAPI](https://img.shields.io/badge/spec-OpenAPI%203.1-85ea2d?logo=openapiinitiative&logoColor=black)](apps/api/openapi.yaml)
 [![Podman](https://img.shields.io/badge/containers-Podman%20rootless-892ca0?logo=podman&logoColor=white)](https://podman.io)
 
-Platform for governing SLA and OLA documents — versioning, approvals, RACI assignments, KPI measures, and full audit history.
+Platform for governing SLA and OLA documents — versioning, approvals, RACI assignments, KPI measures, signed-document attachments, and full audit history.
 
 ---
 
@@ -83,10 +83,12 @@ flowchart LR
     pma -->|127.0.0.1:3306| db
     wsvol[("volume: application-ola-sla-dev<br/>/workspace")]
     dbvol[("volume: application-ola-sla-db<br/>/var/lib/mysql")]
+    attvol[("volume: application-ola-sla-attachments<br/>/data/attachments")]
     dev --- wsvol
     api --- wsvol
     web --- wsvol
     db --- dbvol
+    api --- attvol
 ```
 
 [↑ Back to TOC](#table-of-contents)
@@ -295,6 +297,7 @@ The API is defined spec-first in `apps/api/openapi.yaml` and always served at `/
 | **Agreements** | SLA/OLA document CRUD, versioning, approval workflows, **archive** / **restore** (admins, the owning team, or the creator when there is no owning team; a reason is required). Each version names its **parties** (client, supplier or team, each with a role such as Customer or Service provider), replaced as a whole via `PUT /agreement-versions/{id}/parties` and copied to new versions |
 | **Measures** | KPI definitions and metric tracking (measure names are unique per version). `higherIsBetter` says which way is better when judging results: `true`, `false`, or `null` to infer it (a threshold below the target means higher is better, above it lower is better, no threshold means higher is better) |
 | **Measure Results** | KPI actuals per measure and period: `GET`/`POST /measures/{id}/results`, `POST /measures/{id}/results/{resultId}/archive` and `/restore`. CSV import per measure (`POST /measures/{id}/results/import`, columns `period_start,period_end,actual_value,notes`) and per version (`POST /agreement-versions/{id}/results/import`, plus a `measure_name` column), with `dryRun` for a preview; all rows are checked and nothing is written unless every row is valid. Only on measures of APPROVED, ACTIVE, SUPERSEDED or RETIRED versions; writes need admin or the owning team and are audited |
+| **Attachments** | Signed PDFs and supporting documents per version: `GET`/`POST /agreement-versions/{id}/attachments` (list, with `includeArchived`; upload as `multipart/form-data` with one `file` part), `GET /attachments/{id}/download`, `POST /attachments/{id}/archive` (optional `reason`) and `/restore`. At most 20 MiB per file; only PDF, DOCX, XLSX, PNG and JPEG, judged by the file's bytes (not its name or declared type), and the name's extension must match; macro-enabled Office files are refused. The same content twice among a version's active attachments is `409`. Anyone signed in can list and download active attachments; uploads, archive and restore (and downloading archived files) need admin or the owning team, are refused on archived agreements (`409`) and are audited |
 | **Review schedules** | One review schedule per agreement: a frequency in months, the next review date and an optional owner team. `GET`/`PUT`/`DELETE /agreements/{id}/review-schedule`, and `POST /agreements/{id}/review-schedule/complete` to record a review (same permission as editing the agreement; every change is audited) |
 | **Version compare** | `GET /agreements/{id}/compare?from=&to=` (version ids): changed fields; added, removed and changed services, parties, RACI and measures; and a line diff of the document body |
 | **Dashboard** | Aggregated summary views; due reviews are bucketed as overdue, due within 30 days and due within 90 days. `GET /dashboard/compliance?months=` (1-36, default 12): SLA compliance overall, per month, per agreement (with a monthly trend) and per owning team, plus the 50 most recent breaches |
@@ -307,6 +310,7 @@ The API is defined spec-first in `apps/api/openapi.yaml` and always served at `/
 - **UTC datetime columns** — every datetime column name ends in `_UTC` (`created_at_UTC`, `updated_at_UTC`, `archived_at_UTC`, `approval_date_UTC`, …). The database session runs in UTC. Date-only values are `yyyy-MM-dd`; datetimes are transported as ISO 8601 UTC (`...Z`); the UI renders them in the viewer's local time as `yyyy-MM-dd HH:mm:ss`.
 - **Uniqueness among active records** — unique constraints apply only to non-archived rows (via `*_active` generated columns), so an archived record never blocks creating a replacement.
 - **Measure results** — periods are inclusive UTC calendar dates (`period_start_UTC`, `period_end_UTC`); the start may not be in the future, and active results of one measure may not overlap (`409`), and neither may those of measures with the same name on the agreement's other versions, so a period is never counted twice. Each result stores its status, computed from the measure's target, threshold and direction when it is recorded: **MET** (target reached), **AT_RISK** (target missed, threshold reached), **BREACHED** (neither) or **NO_TARGET** (the measure has no target). Measures of approved versions cannot change, so the stored status stays right. Results are not edited: archive a wrong one and record it again. Compliance % = (MET + AT_RISK) / (MET + AT_RISK + BREACHED), by the month the period ends in.
+- **Attachments** — files live on the named volume `application-ola-sla-attachments` (mounted at `/data/attachments`, set by `ATTACHMENTS_DIR`) under their SHA-256 digest (`ab/abcd…`), never under a client-supplied name; the `agreement_attachment` row keeps the cleaned display name, `mime_type`, `size_bytes`, `sha256`, the uploader and `archived_at_UTC`. Display names are cleaned (last path segment, NFC, no control, bidi or reserved characters, at most 255 characters) and downloads always use `Content-Disposition: attachment` with an ASCII fallback and an RFC 5987 UTF-8 name, plus `nosniff` and a sandboxing CSP. Archiving hides a file but keeps its bytes.
 - **Schema migration** — `packages/db/src/migration.ts` is an idempotent statement list run once at API startup (or via `bun run db:init`). Legacy-evolution steps are guarded by column-existence probes, so re-runs are true no-ops.
 
 [↑ Back to TOC](#table-of-contents)
@@ -321,6 +325,7 @@ The API is defined spec-first in `apps/api/openapi.yaml` and always served at `/
 - **Review schedules** — the agreement page has a **Review schedule** card to set the frequency, the next review date (`yyyy-MM-dd`, a UTC calendar date) and the owner team, and to **Mark review complete**. Completing a review (possible once it is due within 90 days) sets today (UTC) as the last review date and moves the next review on by the frequency; when that date would not be after today, it moves on from today instead. Month ends are kept: a schedule on the 31st goes 01-31 → 02-28 → 03-31. While a schedule is active, its date is the agreement's review due date on the dashboard and in the agreement list; without one, the review due date of the ACTIVE and APPROVED versions is used. Removing a schedule keeps it as history.
 - **Version compare** — **Compare versions** on the agreement page (and, on the version editor, **What changed since the previous version?** next to the approvals) opens a page that shows what changed between two versions: the version details, services, parties, RACI, measures (matched by name, with their changed fields and RACI) and the document body as a line diff with unchanged stretches folded. Pick any two versions, or swap them.
 - **KPI actuals and SLA compliance** — on an approved, active, superseded or retired version, each measure has a **Results** button. It opens a panel with the measure's target, threshold and direction, a trend sparkline against the target, the results table (archive and restore), a form to record a period's actual value, and a CSV import that previews every row (with its status or its problems) before anything is written. **Import results (CSV)** in the measures header imports for several measures at once, matched by `measure_name`. The measure form has **Better when** (Automatic, Higher is better, Lower is better). The dashboard has an **SLA Compliance** panel: overall compliance, a trend per agreement, a per-team breakdown and the latest breaches, for the last 3 to 36 months.
+- **Attachments** — the version editor has an **Attachments** section on every version: upload a signed PDF or supporting document (PDF, DOCX, XLSX, PNG, JPEG, up to 20 MiB), download it, and archive it with an optional reason; **Show archived** lists archived files with their date and reason, and **Restore** brings one back.
 - Dates are shown in the viewer's local time as `yyyy-MM-dd HH:mm:ss` (date-only values as `yyyy-MM-dd`).
 - A license footer is shown on every page.
 - API documentation is served from `apps/api/openapi.yaml` at `/docs`.
@@ -368,7 +373,7 @@ All lifecycle management is handled by scripts in the `scripts/` directory.
 | `scripts/common.sh` | Shared names and helpers, sourced by the other scripts |
 | `./dev.sh` | Thin wrapper: stop, install, start |
 
-Every script supports `-h` / `--help`. `uninstall.sh` flags: `--purge` (also remove volumes; prompts unless `-f`/`--force`) and `--remove-quadlets` (also remove the units from `~/.config/containers/systemd/`). `--purge --remove-quadlets` leaves nothing behind.
+Every script supports `-h` / `--help`. `uninstall.sh` flags: `--purge` (also remove volumes, including the database and uploaded attachments; prompts unless `-f`/`--force`) and `--remove-quadlets` (also remove the units from `~/.config/containers/systemd/`). `--purge --remove-quadlets` leaves nothing behind.
 
 → **Full documentation:** [`scripts/README.md`](scripts/README.md)
 

@@ -10,6 +10,7 @@ import { ALLOWED_ORIGINS } from '../config/env'
 import { HttpError, dbErrorTag, resolveError } from '../lib/errors'
 import { jsonValueProblem, MAX_JSON_DEPTH } from '../lib/text'
 import { utcLogStamp } from '../lib/util'
+import { ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_REQUEST_BYTES } from '../domain/attachments'
 import { MAX_REQUEST_BODY_BYTES } from './schemas'
 
 // ── App ───────────────────────────────────────────────────────────────────────
@@ -27,15 +28,60 @@ const handlerStarted = new WeakSet<Request>()
 
 const METHODS_WITH_BODY = new Set(['POST', 'PUT', 'PATCH'])
 
+/** The one route that takes a multipart file upload instead of JSON. */
+const UPLOAD_PATH = /^\/agreement-versions\/[^/]+\/attachments\/?$/
+
+/** True when a request is a POST to the attachment upload route. */
+export function isUploadRequest(request: Request): boolean {
+  if (request.method !== 'POST') return false
+  try {
+    return UPLOAD_PATH.test(new URL(request.url).pathname)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Read and throw away whatever is left of a request body, without keeping it.
+ * Answering before the body has arrived leaves it on the wire, and some
+ * clients (Bun's fetch among them) then reuse that connection and stall, so
+ * every error response drains first. Bun's maxRequestBodySize bounds what is read.
+ */
+export async function discardBody(request: Request): Promise<void> {
+  if (!request.body || request.bodyUsed) return
+  try {
+    const reader = request.body.getReader()
+    while (!(await reader.read()).done) {
+      // discard
+    }
+  } catch {
+    // The client went away or the server cap cut the body off: nothing left to drain.
+  }
+}
+
 /**
  * Reject a request body before it is read: 413 when the declared length is
  * over MAX_REQUEST_BODY_BYTES, 415 when a POST/PUT/PATCH carries a body that
  * is not JSON. An empty body is fine with any (or no) content type.
+ * The attachment upload route is the exception: multipart/form-data up to
+ * ATTACHMENT_MAX_REQUEST_BYTES, and the length must be declared (411), so the
+ * limit is known before anything is read.
+ * A JSON body must declare its length too (411): Bun's own cap is set for
+ * uploads, so a chunked JSON body would otherwise get past the JSON limit.
  * Returns null when the request may go on.
  */
 export function requestBodyProblem(request: Request): HttpError | null {
   const declared = request.headers.get('content-length')
   const length = declared === null ? null : Number(declared)
+  if (isUploadRequest(request)) {
+    if (length === null || !Number.isFinite(length)) {
+      return new HttpError(411, 'Uploads must declare their Content-Length.')
+    }
+    if (length > ATTACHMENT_MAX_REQUEST_BYTES) {
+      return new HttpError(413, `The upload is too large (at most ${ATTACHMENT_MAX_BYTES / (1024 * 1024)} MiB per file).`)
+    }
+    return null
+  }
   if (length !== null && Number.isFinite(length) && length > MAX_REQUEST_BODY_BYTES) {
     return new HttpError(413, `The request body is too large (limit ${MAX_REQUEST_BODY_BYTES} bytes).`)
   }
@@ -45,6 +91,9 @@ export function requestBodyProblem(request: Request): HttpError | null {
   const mediaType = (request.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase()
   if (mediaType !== 'application/json') {
     return new HttpError(415, 'The request body must be JSON (Content-Type: application/json).')
+  }
+  if (length === null || !Number.isFinite(length)) {
+    return new HttpError(411, 'Request bodies must declare their Content-Length.')
   }
   return null
 }
@@ -69,7 +118,10 @@ export function errorBody(message: string) {
 export function createApp() {
   return new Elysia()
     // Registered first and globally, so it covers every route and plugin below.
-    .onError({ as: 'global' }, ({ code, error, set, request, path }) => {
+    .onError({ as: 'global' }, async ({ code, error, set, request, path }) => {
+      // An error before the body was read (411/413, 401, an upload refused
+      // early) leaves it unread: drain it so the connection stays usable.
+      await discardBody(request)
       const resolved = resolveError(error, code, { duringRequestParsing: !handlerStarted.has(request) })
       if (resolved.fromDb) {
         // Mapped DB errors (1366, 1406, 1062, 503s, ...) get a client-facing
