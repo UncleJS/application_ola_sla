@@ -275,7 +275,7 @@ scripts/logs.sh -n 100
 - **Approvals** are possible only while a version is `UNDER_REVIEW`. Content edits void existing decisions and re-request approval. The submitter cannot approve their own version, and approver lists are de-duplicated.
 - **Per-request user check:** every request re-validates the user against the database. An archived user gets `401`, and the admin flag comes from the database, not the token.
 - **Mutations** are allowed for admins or members of the owning team.
-- **Login rate limit:** repeated login attempts return `429`.
+- **Login rate limit:** repeated login attempts return `429`. Wrong current passwords on `POST /auth/change-password` count against the same budget.
 - **Secrets and passwords:** `JWT_SECRET` must be at least 32 bytes. Passwords need at least 12 characters, including a letter and a digit.
 - **Archive, not delete:** measures (like master data) are archived, never deleted.
 
@@ -289,7 +289,7 @@ The API is defined spec-first in `apps/api/openapi.yaml` and always served at `/
 
 | Tag | Covers |
 |---|---|
-| **Auth** | User login and JWT token issuance (tokens expire per `JWT_EXPIRES_IN`) |
+| **Auth** | User login and JWT token issuance (tokens expire per `JWT_EXPIRES_IN`); self-service password change (`POST /auth/change-password`), which signs out the user's other sessions |
 | **Bootstrap** | Health check, lookup + master data payload |
 | **Master Data** | Clients, business units, teams, suppliers, services, users, measure lookups — create / update / **archive** / **restore** (mutations are admin-only) |
 | **Agreements** | SLA/OLA document CRUD, versioning, approval workflows, **archive** / **restore** (admins, the owning team, or the creator when there is no owning team; a reason is required) |
@@ -312,6 +312,7 @@ The API is defined spec-first in `apps/api/openapi.yaml` and always served at `/
 ## Web UI
 
 - Dark theme by default, with a light toggle in the header; the choice is saved in `localStorage`.
+- Your name in the header opens **Change password** (current password plus the new one twice). Your other sessions are signed out; this one stays signed in, and other tabs in the same browser pick up the new session.
 - Dates are shown in the viewer's local time as `yyyy-MM-dd HH:mm:ss` (date-only values as `yyyy-MM-dd`).
 - A license footer is shown on every page.
 - API documentation is served from `apps/api/openapi.yaml` at `/docs`.

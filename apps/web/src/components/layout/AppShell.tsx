@@ -2,12 +2,13 @@
 // Copyright (C) 2026 UncleJS
 import { Suspense, useEffect, useId, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { ChevronDown, LogOut, Menu, X } from 'lucide-react'
+import { ChevronDown, KeyRound, LogOut, Menu, X } from 'lucide-react'
 import { useApp } from '../../context/useApp'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { cn } from '../../lib/utils'
 import { ToastProvider } from '../feedback/Toast'
 import { ThemeToggle } from './ThemeToggle'
+import { ChangePasswordDialog } from './ChangePasswordDialog'
 import { LicenseFooter } from './LicenseFooter'
 
 const MASTER_LINKS = [
@@ -47,6 +48,7 @@ export function AppShell() {
   const masterRef = useRef<HTMLUListElement>(null)
   const [masterOpen, setMasterOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [passwordOpen, setPasswordOpen] = useState(false)
 
   // Close the open menus after navigating.
   useEffect(() => {
@@ -137,7 +139,16 @@ export function AppShell() {
             <ThemeToggle />
             {user && (
               <>
-                <span className="hidden text-sm text-foreground sm:block">{user.fullName}</span>
+                <button
+                  type="button"
+                  onClick={() => setPasswordOpen(true)}
+                  title="Change password"
+                  className="inline-flex items-center gap-2 rounded-md px-2 py-1.5 text-sm text-foreground hover:bg-muted"
+                >
+                  <KeyRound aria-hidden="true" className="h-4 w-4" />
+                  <span className="sr-only sm:not-sr-only">{user.fullName}</span>
+                  <span className="sr-only">: change password</span>
+                </button>
                 <button
                   type="button"
                   onClick={handleLogout}
@@ -173,6 +184,7 @@ export function AppShell() {
 
         <LicenseFooter />
       </div>
+      <ChangePasswordDialog open={passwordOpen} onClose={() => setPasswordOpen(false)} />
     </ToastProvider>
   )
 }

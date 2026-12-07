@@ -6,7 +6,7 @@ export type ApiConfig = {
   baseUrl: string
   token: string | null
   /** Invoked when an authenticated request returns 401 (expired/invalid token or archived user). */
-  onUnauthorized?: (reason: string) => void
+  onUnauthorized?: (reason: string, rejectedToken: string) => void
 }
 
 /** Error thrown for any non-2xx response. `status` is the HTTP status (0 for network errors). */
@@ -59,7 +59,7 @@ export class ApiClient {
       // (Login's own 401 is just bad credentials.)
       if (response.status === 401 && this.config.token && path !== '/auth/login') {
         const reason = serverMessage ?? FALLBACK_MESSAGES[401]
-        this.config.onUnauthorized?.(reason)
+        this.config.onUnauthorized?.(reason, this.config.token)
         throw new ApiError(reason, 401)
       }
       throw new ApiError(message, response.status)
@@ -85,6 +85,14 @@ export class ApiClient {
   listAgreements(signal?: AbortSignal, includeArchived = false) {
     const query = includeArchived ? '?includeArchived=true' : ''
     return this.request<ListResponse<CurrentAgreementRow>>(`/agreements${query}`, { signal })
+  }
+
+  /** Self-service password change; returns a fresh token (all older tokens are revoked). */
+  changePassword(body: { currentPassword: string; newPassword: string }) {
+    return this.request<{ ok: true; token: string }>('/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
   }
 
   archiveAgreement(agreementId: number, reason: string) {
