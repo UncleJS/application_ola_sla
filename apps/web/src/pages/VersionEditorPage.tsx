@@ -29,6 +29,7 @@ import { fieldA11y, focusFirstInvalid, hasErrors, type FieldErrors } from '../li
 import { DIRECTION_OPTIONS, directionChoice, directionPayload, RECORDABLE_VERSION_STATUSES, VERSION_CSV_TEMPLATE, type DirectionChoice } from '../lib/results'
 import { SlideOver } from '../components/layout/SlideOver'
 import { AttachmentsPanel } from '../components/attachments/AttachmentsPanel'
+import { ExportButtons } from '../components/export/ExportButtons'
 import { MeasureResultsPanel } from '../components/results/MeasureResultsPanel'
 import { ResultImport } from '../components/results/ResultImport'
 
@@ -611,6 +612,9 @@ export function VersionEditorPage() {
             This version is under review. Saving any change resets the approvals and asks every approver to decide again.
           </p>
         )}
+        <div className="ml-auto">
+          <ExportButtons key={numericVersionId} versionId={numericVersionId} />
+        </div>
       </div>
 
       <div className="grid gap-5 xl:grid-cols-[1fr_2fr_1fr]">

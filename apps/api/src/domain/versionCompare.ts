@@ -229,7 +229,7 @@ function fieldChanges(spec: [field: string, label: string, from: string | null, 
   return spec.filter(([, , from, to]) => from !== to).map(([field, label, from, to]) => ({ field, label, from, to }))
 }
 
-function targetName(item: { internalTeamId?: number | null; clientId?: number | null; supplierId?: number | null }, names: NameLookup): string {
+export function targetName(item: { internalTeamId?: number | null; clientId?: number | null; supplierId?: number | null }, names: NameLookup): string {
   if (item.internalTeamId != null) return `Team: ${names.team(item.internalTeamId) ?? `team#${item.internalTeamId}`}`
   if (item.clientId != null) return `Client: ${names.client(item.clientId) ?? `client#${item.clientId}`}`
   if (item.supplierId != null) return `Supplier: ${names.supplier(item.supplierId) ?? `supplier#${item.supplierId}`}`
@@ -276,10 +276,10 @@ function diffRaci(from: RaciLike[], to: RaciLike[], names: NameLookup): ListDiff
   )
 }
 
-const unitLabel = (measure: MeasureLike) =>
+export const unitLabel = (measure: MeasureLike) =>
   clean(measure.unitName) == null ? null : measure.unitSymbol ? `${measure.unitName} (${measure.unitSymbol})` : String(measure.unitName)
 
-const directionLabel = (value: number | boolean | null | undefined) =>
+export const directionLabel = (value: number | boolean | null | undefined) =>
   value == null ? 'Automatic' : Number(value) ? 'Higher is better' : 'Lower is better'
 
 function measureFields(from: MeasureLike, to: MeasureLike): FieldChange[] {

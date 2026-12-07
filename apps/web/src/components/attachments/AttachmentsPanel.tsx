@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useRef, useState, type ChangeEvent } fro
 import { useApp } from '../../context/useApp'
 import { ApiError, isAbortError } from '../../lib/api'
 import { acceptAttribute, formatBytes, uploadProblem } from '../../lib/attachments'
+import { saveBlob } from '../../lib/download'
 import { formatLocalDateTime } from '../../lib/format'
 import type { Attachment, AttachmentList } from '../../lib/types'
 import { useToast } from '../feedback/toastContext'
@@ -97,15 +98,7 @@ export function AttachmentsPanel({ versionId, headingId }: Props) {
     setStatus(`Downloading ${item.fileName}…`)
     try {
       const blob = await api.downloadAttachment(item.agreementAttachmentId)
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = item.fileName
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
-      // Some browsers start the download asynchronously; revoke afterwards.
-      setTimeout(() => URL.revokeObjectURL(url), 1000)
+      saveBlob(blob, item.fileName)
       setStatus(`Downloaded ${item.fileName}.`)
     } catch (error) {
       const message = messageOf(error)

@@ -23,6 +23,7 @@ import { measureResultRoutes } from './routes/measureResults'
 import { attachmentRoutes } from './routes/attachments'
 import { reviewScheduleRoutes } from './routes/reviewSchedules'
 import { compareRoutes } from './routes/compare'
+import { exportRoutes } from './routes/export'
 import { systemRoutes } from './routes/system'
 import { versionRoutes } from './routes/versions'
 
@@ -41,6 +42,7 @@ measureResultRoutes(app)
 attachmentRoutes(app)
 reviewScheduleRoutes(app)
 compareRoutes(app)
+exportRoutes(app)
 auditRoutes(app)
 
 // ── Startup ───────────────────────────────────────────────────────────────────
