@@ -115,6 +115,7 @@ export const measureColumns = {
   unitSymbol: measurementUnit.unitSymbol,
   targetValue: agreementMeasure.targetValue,
   thresholdValue: agreementMeasure.thresholdValue,
+  higherIsBetter: agreementMeasure.higherIsBetter,
   formula: agreementMeasure.formula,
   measurementSource: agreementMeasure.measurementSource,
   measurementFrequencyId: agreementMeasure.measurementFrequencyId,

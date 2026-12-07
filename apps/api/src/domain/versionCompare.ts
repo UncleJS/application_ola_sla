@@ -168,6 +168,7 @@ type MeasureLike = {
   unitSymbol?: string | null
   targetValue?: string | null
   thresholdValue?: string | null
+  higherIsBetter?: number | boolean | null
   formula?: string | null
   measurementSource?: string | null
   frequencyName?: string | null
@@ -278,6 +279,9 @@ function diffRaci(from: RaciLike[], to: RaciLike[], names: NameLookup): ListDiff
 const unitLabel = (measure: MeasureLike) =>
   clean(measure.unitName) == null ? null : measure.unitSymbol ? `${measure.unitName} (${measure.unitSymbol})` : String(measure.unitName)
 
+const directionLabel = (value: number | boolean | null | undefined) =>
+  value == null ? 'Automatic' : Number(value) ? 'Higher is better' : 'Lower is better'
+
 function measureFields(from: MeasureLike, to: MeasureLike): FieldChange[] {
   return fieldChanges([
     ['measureDescription', 'Description', clean(from.measureDescription), clean(to.measureDescription)],
@@ -285,6 +289,7 @@ function measureFields(from: MeasureLike, to: MeasureLike): FieldChange[] {
     ['unit', 'Unit', unitLabel(from), unitLabel(to)],
     ['targetValue', 'Target', cleanDecimal(from.targetValue), cleanDecimal(to.targetValue)],
     ['thresholdValue', 'Threshold', cleanDecimal(from.thresholdValue), cleanDecimal(to.thresholdValue)],
+    ['higherIsBetter', 'Better when', directionLabel(from.higherIsBetter), directionLabel(to.higherIsBetter)],
     ['formula', 'Formula', clean(from.formula), clean(to.formula)],
     ['measurementSource', 'Measurement source', clean(from.measurementSource), clean(to.measurementSource)],
     ['frequency', 'Frequency', clean(from.frequencyName), clean(to.frequencyName)],

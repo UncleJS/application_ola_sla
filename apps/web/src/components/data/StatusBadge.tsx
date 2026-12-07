@@ -15,6 +15,11 @@ const STATUS_STYLES: Record<string, string> = {
   RETIRED: 'bg-muted border-border',
   PENDING: 'bg-warning/15 border-warning',
   ARCHIVED: 'bg-muted border-danger border-dashed',
+  // Measure result statuses
+  MET: 'bg-primary/15 border-primary',
+  AT_RISK: 'bg-warning/15 border-warning',
+  BREACHED: 'bg-danger/15 border-danger',
+  NO_TARGET: 'bg-muted border-border border-dashed',
 }
 
 interface StatusBadgeProps {

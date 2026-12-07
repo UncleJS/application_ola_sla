@@ -810,6 +810,35 @@ export const migrationStatements: MigrationStep[] = [
     when: [{ kind: 'indexMissing', table: 'agreement_review_schedule', index: 'uq_review_schedule_active_agreement' }],
   },
 
+  // ── KPI actuals: measured results per measure and period ───────────────────
+  // NULL = automatic: the direction follows the threshold (below the target:
+  // higher is better; above it: lower is better), otherwise higher is better.
+  `ALTER TABLE agreement_measure ADD COLUMN IF NOT EXISTS higher_is_better TINYINT(1) NULL AFTER threshold_value`,
+  // Results are never deleted, only archived. The generated column is NULL for
+  // archived rows, so the unique key only covers active results; overlapping
+  // (not just identical) periods are refused by the API under a measure lock.
+  `CREATE TABLE IF NOT EXISTS agreement_measure_result (
+    agreement_measure_result_id INT AUTO_INCREMENT PRIMARY KEY,
+    agreement_measure_id INT NOT NULL,
+    period_start_UTC DATE NOT NULL,
+    period_end_UTC DATE NOT NULL,
+    actual_value DECIMAL(18,4) NOT NULL,
+    status_code VARCHAR(20) NOT NULL,
+    notes VARCHAR(1000) NULL,
+    recorded_by_user_id INT NOT NULL,
+    created_at_UTC DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    archived_at_UTC DATETIME NULL,
+    archived_reason VARCHAR(255) NULL,
+    agreement_measure_id_active INT GENERATED ALWAYS AS (CASE WHEN archived_at_UTC IS NULL THEN agreement_measure_id ELSE NULL END) STORED,
+    INDEX idx_measure_result_measure (agreement_measure_id, period_start_UTC),
+    INDEX idx_measure_result_period_end (period_end_UTC),
+    UNIQUE KEY uq_measure_result_active_period (agreement_measure_id_active, period_start_UTC, period_end_UTC),
+    CONSTRAINT chk_measure_result_period CHECK (period_end_UTC >= period_start_UTC),
+    CONSTRAINT chk_measure_result_status CHECK (status_code IN ('MET', 'AT_RISK', 'BREACHED', 'NO_TARGET')),
+    CONSTRAINT fk_measure_result_measure FOREIGN KEY (agreement_measure_id) REFERENCES agreement_measure(agreement_measure_id) ON DELETE RESTRICT,
+    CONSTRAINT fk_measure_result_user FOREIGN KEY (recorded_by_user_id) REFERENCES user_account(user_account_id)
+  )`,
+
   // ── Views (always reference the *_UTC column names) ────────────────────────
   // Date-only view columns keep their historical output names
   // (effective_from, review_due_date) via aliases, so API JSON is unchanged.

@@ -162,6 +162,8 @@ export type Measure = {
   unitSymbol?: string | null
   targetValue?: string | null
   thresholdValue?: string | null
+  /** Which way is better when judging results: 1 higher, 0 lower, null inferred. */
+  higherIsBetter?: number | boolean | null
   formula?: string | null
   measurementSource?: string | null
   measurementFrequencyId: Id | null
@@ -293,4 +295,112 @@ export type VersionComparison = {
 export type VersionList = {
   agreement: { agreementId: Id; agreementCode: string; agreementTitle: string }
   versions: (CompareVersionHeader & { isCurrent?: number | boolean })[]
+}
+
+// ── Measure results (KPI actuals) and compliance ───────────────────────────
+
+/** MET: target reached. AT_RISK: target missed, threshold reached. BREACHED: neither. NO_TARGET: no target set. */
+export type ResultStatus = 'MET' | 'AT_RISK' | 'BREACHED' | 'NO_TARGET'
+
+/** A recorded result. Periods are inclusive UTC calendar dates (yyyy-MM-dd). */
+export type MeasureResult = {
+  agreementMeasureResultId: Id
+  agreementMeasureId: Id
+  periodStart: string
+  periodEnd: string
+  actualValue: string
+  statusCode: ResultStatus
+  notes: string | null
+  recordedByUserId: Id
+  recordedByName: string | null
+  createdAt: string
+  archivedAt: string | null
+  archivedReason: string | null
+}
+
+/** GET /measures/{id}/results. */
+export type MeasureResults = {
+  measure: {
+    agreementMeasureId: Id
+    agreementVersionId: Id
+    agreementId: Id
+    measureName: string
+    targetValue: string | null
+    thresholdValue: string | null
+    higherIsBetter: number | null
+    effectiveHigherIsBetter: boolean
+    versionNumber: number
+    versionStatusCode: string
+    unitSymbol: string | null
+    unitName: string | null
+    archivedAt: string | null
+    /** Whether results can be recorded at all (permissions are checked on write). */
+    canRecord: boolean
+  }
+  items: MeasureResult[]
+}
+
+export type MeasureResultInput = { periodStart: string; periodEnd: string; actualValue: string; notes?: string | null }
+
+export type ResultImportRow = {
+  /** Line in the file; the header is line 1. */
+  line: number
+  measureName: string | null
+  agreementMeasureId: Id | null
+  periodStart: string | null
+  periodEnd: string | null
+  actualValue: string | null
+  notes: string | null
+  statusCode: ResultStatus | null
+  problems: string[]
+}
+
+/** POST .../results/import: the checked rows; nothing is written on a dry run or when a row has problems. */
+export type ResultImportReport = {
+  dryRun: boolean
+  imported: number
+  valid: boolean
+  problemCount: number
+  rows: ResultImportRow[]
+}
+
+export type ComplianceCounts = {
+  met: number
+  atRisk: number
+  breached: number
+  noTarget: number
+  /** met + atRisk + breached. */
+  assessed: number
+  /** null when nothing was assessed. */
+  compliancePct: number | null
+}
+
+export type ComplianceMonth = ComplianceCounts & { month: string }
+
+export type ComplianceBreach = {
+  agreementMeasureResultId: Id
+  agreementMeasureId: Id
+  measureName: string
+  agreementId: Id
+  agreementCode: string
+  agreementTitle: string
+  agreementVersionId: Id
+  versionNumber: number
+  owningTeamName: string | null
+  periodStart: string
+  periodEnd: string
+  actualValue: string
+  targetValue: string | null
+  thresholdValue: string | null
+  unitSymbol: string | null
+}
+
+/** GET /dashboard/compliance. Months are yyyy-MM, oldest first; agreements and teams worst first. */
+export type ComplianceDashboard = {
+  from: string
+  overall: ComplianceCounts
+  months: ComplianceMonth[]
+  agreements: (ComplianceCounts & { agreementId: Id; agreementCode: string; agreementTitle: string; owningTeamName: string | null; trend: ComplianceMonth[] })[]
+  teams: (ComplianceCounts & { owningTeamId: Id | null; owningTeamName: string | null })[]
+  breaches: ComplianceBreach[]
 }

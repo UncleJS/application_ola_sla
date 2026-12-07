@@ -1,6 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 UncleJS
-import type { AgreementDetail, AuditRow, Bootstrap, CurrentAgreementRow, DashboardReviews, ListResponse, MasterData, MasterRow, Measure, VersionComparison, VersionList } from './types'
+import type {
+  AgreementDetail,
+  AuditRow,
+  Bootstrap,
+  ComplianceDashboard,
+  CurrentAgreementRow,
+  DashboardReviews,
+  ListResponse,
+  MasterData,
+  MasterRow,
+  Measure,
+  MeasureResultInput,
+  MeasureResults,
+  ResultImportReport,
+  VersionComparison,
+  VersionList,
+} from './types'
 
 export type ApiConfig = {
   baseUrl: string
@@ -265,6 +281,51 @@ export class ApiClient {
 
   getMeasureHistory(versionId: number, measureId: number, signal?: AbortSignal) {
     return this.request<ListResponse<MasterRow>>(`/agreement-versions/${versionId}/measures/${measureId}/history`, { signal })
+  }
+
+  // ── Measure results (KPI actuals) ────────────────────────────────────────
+
+  getMeasureResults(measureId: number, signal?: AbortSignal, options: { includeArchived?: boolean } = {}) {
+    return this.request<MeasureResults>(`/measures/${measureId}/results?includeArchived=${options.includeArchived ? 'true' : 'false'}`, { signal })
+  }
+
+  createMeasureResult(measureId: number, body: MeasureResultInput) {
+    return this.request<MeasureResults & { agreementMeasureResultId: number }>(`/measures/${measureId}/results`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+  }
+
+  /** Returns the measure's results, archived ones included. */
+  archiveMeasureResult(measureId: number, resultId: number, reason: string) {
+    return this.request<MeasureResults>(`/measures/${measureId}/results/${resultId}/archive`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    })
+  }
+
+  restoreMeasureResult(measureId: number, resultId: number) {
+    return this.request<MeasureResults>(`/measures/${measureId}/results/${resultId}/restore`, { method: 'POST' })
+  }
+
+  /** CSV import for one measure; `dryRun` checks without writing. */
+  importMeasureResults(measureId: number, csv: string, dryRun: boolean) {
+    return this.request<ResultImportReport>(`/measures/${measureId}/results/import`, {
+      method: 'POST',
+      body: JSON.stringify({ csv, dryRun }),
+    })
+  }
+
+  /** CSV import for several measures of a version (adds a measure_name column). */
+  importVersionResults(versionId: number, csv: string, dryRun: boolean) {
+    return this.request<ResultImportReport>(`/agreement-versions/${versionId}/results/import`, {
+      method: 'POST',
+      body: JSON.stringify({ csv, dryRun }),
+    })
+  }
+
+  getCompliance(months: number, signal?: AbortSignal) {
+    return this.request<ComplianceDashboard>(`/dashboard/compliance?months=${months}`, { signal })
   }
 
   getDashboard(signal?: AbortSignal) {

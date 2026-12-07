@@ -318,6 +318,8 @@ export const agreementMeasure = mysqlTable('agreement_measure', {
   measurementUnitId: int('measurement_unit_id'),
   targetValue: decimal('target_value', { precision: 18, scale: 4 }),
   thresholdValue: decimal('threshold_value', { precision: 18, scale: 4 }),
+  /** null = automatic (from the threshold's side of the target), 1 = higher is better, 0 = lower is better. */
+  higherIsBetter: tinyint('higher_is_better'),
   formula: longtext('formula'),
   measurementSource: text('measurement_source'),
   measurementFrequencyId: int('measurement_frequency_id'),
@@ -348,4 +350,20 @@ export const agreementMeasureHistory = mysqlTable('agreement_measure_history', {
   snapshot: json('snapshot').notNull(),
   changedByUserId: int('changed_by_user_id'),
   changedAt: datetime('changed_at_UTC').default(utcNow).notNull(),
+})
+
+// ── Measure results (KPI actuals) — archived, never deleted ───────────────────
+export const agreementMeasureResult = mysqlTable('agreement_measure_result', {
+  agreementMeasureResultId: int('agreement_measure_result_id').autoincrement().primaryKey(),
+  agreementMeasureId: int('agreement_measure_id').notNull(),
+  periodStart: date('period_start_UTC', { mode: 'string' }).notNull(),
+  periodEnd: date('period_end_UTC', { mode: 'string' }).notNull(),
+  actualValue: decimal('actual_value', { precision: 18, scale: 4 }).notNull(),
+  /** MET, AT_RISK, BREACHED, or NO_TARGET (the measure has no target), set when recorded. */
+  statusCode: varchar('status_code', { length: 20 }).notNull(),
+  notes: varchar('notes', { length: 1000 }),
+  recordedByUserId: int('recorded_by_user_id').notNull(),
+  createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
+  archivedAt: datetime('archived_at_UTC'),
+  archivedReason: varchar('archived_reason', { length: 255 }),
 })
