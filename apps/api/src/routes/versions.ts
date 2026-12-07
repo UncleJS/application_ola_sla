@@ -13,7 +13,7 @@ import { EDITABLE_STATUSES, assertCanMutateAgreement, lockEditableVersion, lockV
 import { replaceVersionParties, replaceVersionRaci, replaceVersionServices } from '../domain/raci'
 import { getAgreementDetail } from '../domain/readModels'
 import { effectiveFromProblem, reconcileActiveVersions } from '../domain/reconcile'
-import { Id, OptText, RaciAssignment, VersionContentFields } from '../http/schemas'
+import { Id, OptText, PartyLink, RaciAssignment, VersionContentFields } from '../http/schemas'
 import { HttpError } from '../lib/errors'
 import { assertOptionalIsoDate, parseId, validateApproverIds } from '../lib/validation'
 
@@ -87,6 +87,23 @@ export const versionRoutes = (app: BaseApp) =>
       return getAgreementDetail(agreementId)
     },
     { body: t.Object({ assignments: t.Array(RaciAssignment, { maxItems: 200 }) }) },
+  )
+  .put(
+    '/agreement-versions/:agreementVersionId/parties',
+    async ({ params, body, authUser }) => {
+      const actor = requireUser(authUser)
+      const versionId = parseId(params.agreementVersionId)
+      const lookups = await getLookupIds()
+      const agreementId = await withTransaction(async ({ conn, tx }) => {
+        const version = await lockEditableVersion(conn, versionId, actor, lookups)
+        await replaceVersionParties(conn, versionId, body.parties)
+        await resetApprovalsAfterEdit(conn, version, lookups, actor.userAccountId)
+        await writeAudit(tx, 'agreement_party', versionId, 'REPLACE', actor.userAccountId, null, body)
+        return version.agreementId
+      })
+      return getAgreementDetail(agreementId)
+    },
+    { body: t.Object({ parties: t.Array(PartyLink, { maxItems: 200 }) }) },
   )
   .post(
     '/agreement-versions/:agreementVersionId/status',

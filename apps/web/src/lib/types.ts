@@ -123,6 +123,16 @@ export type RaciAssignment = {
   notes?: string | null
 }
 
+export type AgreementParty = {
+  agreementPartyId?: Id
+  partyType: string
+  roleLabel: string
+  clientId?: Id | null
+  internalTeamId?: Id | null
+  supplierId?: Id | null
+  notes?: string | null
+}
+
 export type Approval = {
   agreementApprovalId: Id
   agreementVersionId: Id
@@ -173,6 +183,7 @@ export type AgreementVersion = {
   statusCode: string
   services?: { serviceId: Id; serviceName: string }[]
   raciAssignments?: RaciAssignment[]
+  parties?: AgreementParty[]
   approvals?: Approval[]
   measures?: Measure[]
 }

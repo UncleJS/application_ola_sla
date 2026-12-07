@@ -169,6 +169,14 @@ export class ApiClient {
     })
   }
 
+  /** Replace the version's parties (the whole list; empty clears it). */
+  updateParties(versionId: number, parties: unknown[]) {
+    return this.request<unknown>(`/agreement-versions/${versionId}/parties`, {
+      method: 'PUT',
+      body: JSON.stringify({ parties }),
+    })
+  }
+
   transitionStatus(versionId: number, body: Record<string, unknown>) {
     return this.request<unknown>(`/agreement-versions/${versionId}/status`, {
       method: 'POST',

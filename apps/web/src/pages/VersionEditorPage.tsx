@@ -8,6 +8,9 @@ import { useApp, useBootstrapMaps } from '../context/useApp'
 import type { RaciRowDraft } from '../lib/raci'
 import { assignmentToDraft, draftRowToAssignment } from '../lib/raci'
 import { RaciBuilder } from '../components/forms/RaciBuilder'
+import { PartyBuilder } from '../components/forms/PartyBuilder'
+import type { PartyRowDraft } from '../lib/parties'
+import { draftToParty, partyDraftProblem, partyToDraft } from '../lib/parties'
 import { ServiceMultiSelect } from '../components/forms/ServiceMultiSelect'
 import { StatusBadge } from '../components/data/StatusBadge'
 import { ConfirmDialog } from '../components/layout/ConfirmDialog'
@@ -102,6 +105,10 @@ export function VersionEditorPage() {
   const [versionRaci, setVersionRaci] = useState<RaciRowDraft[]>([])
   const [savedRaci, setSavedRaci] = useState<RaciRowDraft[]>([])
 
+  // Parties
+  const [parties, setParties] = useState<PartyRowDraft[]>([])
+  const [savedParties, setSavedParties] = useState<PartyRowDraft[]>([])
+
   // Measures
   const [measures, setMeasures] = useState<Measure[]>([])
   const [measureForm, setMeasureForm] = useState(emptyMeasureForm)
@@ -157,6 +164,9 @@ export function VersionEditorPage() {
         const raci = (v.raciAssignments ?? []).map(assignmentToDraft)
         setVersionRaci(raci)
         setSavedRaci(raci)
+        const loadedParties = (v.parties ?? []).map(partyToDraft)
+        setParties(loadedParties)
+        setSavedParties(loadedParties)
         setMeasures(v.measures ?? [])
         setMeasureRaciDraft(measureDrafts(v.measures ?? []))
         setSavedMeasureRaci(measureDrafts(v.measures ?? []))
@@ -229,6 +239,7 @@ export function VersionEditorPage() {
       || JSON.stringify([...serviceIds].sort()) !== JSON.stringify([...savedVersion.serviceIds].sort())
   }, [versionForm, serviceIds, savedVersion])
   const raciDirty = useMemo(() => JSON.stringify(versionRaci) !== JSON.stringify(savedRaci), [versionRaci, savedRaci])
+  const partiesDirty = useMemo(() => JSON.stringify(parties) !== JSON.stringify(savedParties), [parties, savedParties])
   const measureDirty = useMemo(() => JSON.stringify(measureForm) !== JSON.stringify(measureBaseline), [measureForm, measureBaseline])
   const dirtyMeasureRaciIds = useMemo(
     () => measures
@@ -237,7 +248,7 @@ export function VersionEditorPage() {
     [measures, measureRaciDraft, savedMeasureRaci],
   )
   const measureRaciDirty = dirtyMeasureRaciIds.length > 0
-  const { guard } = useUnsavedChangesGuard(versionDirty || raciDirty || measureDirty || measureRaciDirty)
+  const { guard } = useUnsavedChangesGuard(versionDirty || raciDirty || partiesDirty || measureDirty || measureRaciDirty)
 
   // ── Version save ──────────────────────────────────────────────────────────
   async function saveVersion(e: FormEvent) {
@@ -285,6 +296,28 @@ export function VersionEditorPage() {
       setVersionRaci(raci)
       setSavedRaci(raci)
       notify('RACI saved.')
+    } catch (err) {
+      notify((err as Error).message, 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // ── Parties save ──────────────────────────────────────────────────────────
+  async function saveParties() {
+    const problem = partyDraftProblem(parties)
+    if (problem) {
+      notify(problem, 'error')
+      return
+    }
+    setBusy(true)
+    try {
+      await api.updateParties(numericVersionId, parties.map(draftToParty))
+      const v = await refreshStatus()
+      const fresh = (v?.parties ?? []).map(partyToDraft)
+      setParties(fresh)
+      setSavedParties(fresh)
+      notify('Parties saved.')
     } catch (err) {
       notify((err as Error).message, 'error')
     } finally {
@@ -625,8 +658,14 @@ export function VersionEditorPage() {
           <p id="ve-document-body-hint" className="text-xs text-foreground">Use "Save Version" (left column) to save document body changes.</p>
         </div>
 
-        {/* RIGHT: RACI + approvals */}
+        {/* RIGHT: parties, RACI + approvals */}
         <div className="space-y-5">
+          <section aria-labelledby="ve-parties-heading" className="space-y-3 rounded-xl border border-border bg-background-panel p-5">
+            <h2 id="ve-parties-heading" className="font-semibold text-foreground">Parties</h2>
+            <PartyBuilder draft={parties} onChange={setParties} onSave={saveParties} busy={busy} canEdit={canEdit} dirty={partiesDirty} />
+            {partiesDirty && <p className="text-xs text-foreground">You have unsaved party changes.</p>}
+          </section>
+
           <section aria-labelledby="ve-raci-heading" className="space-y-3 rounded-xl border border-border bg-background-panel p-5">
             <h2 id="ve-raci-heading" className="font-semibold text-foreground">Version RACI</h2>
             <RaciBuilder draft={versionRaci} onChange={setVersionRaci} onSave={saveRaci} busy={busy} canEdit={canEdit} />
