@@ -294,7 +294,8 @@ The API is defined spec-first in `apps/api/openapi.yaml` and always served at `/
 | **Master Data** | Clients, business units, teams, suppliers, services, users, measure lookups — create / update / **archive** / **restore** (mutations are admin-only) |
 | **Agreements** | SLA/OLA document CRUD, versioning, approval workflows, **archive** / **restore** (admins, the owning team, or the creator when there is no owning team; a reason is required). Each version names its **parties** (client, supplier or team, each with a role such as Customer or Service provider), replaced as a whole via `PUT /agreement-versions/{id}/parties` and copied to new versions |
 | **Measures** | KPI definitions and metric tracking (measure names are unique per version) |
-| **Dashboard** | Aggregated summary views |
+| **Review schedules** | One review schedule per agreement: a frequency in months, the next review date and an optional owner team. `GET`/`PUT`/`DELETE /agreements/{id}/review-schedule`, and `POST /agreements/{id}/review-schedule/complete` to record a review (same permission as editing the agreement; every change is audited) |
+| **Dashboard** | Aggregated summary views; due reviews are bucketed as overdue, due within 30 days and due within 90 days |
 | **Audit** | Immutable change history across all entities (paginated via `limit`/`offset`) |
 
 ### Data Conventions
@@ -314,6 +315,7 @@ The API is defined spec-first in `apps/api/openapi.yaml` and always served at `/
 - Dark theme by default, with a light toggle in the header; the choice is saved in `localStorage`.
 - Your name in the header opens **Change password** (current password plus the new one twice). Your other sessions are signed out; this one stays signed in, and other tabs in the same browser pick up the new session.
 - The version editor has a **Parties** panel next to the RACI; the agreement page lists each version's parties.
+- **Review schedules** — the agreement page has a **Review schedule** card to set the frequency, the next review date (`yyyy-MM-dd`, a UTC calendar date) and the owner team, and to **Mark review complete**. Completing a review (possible once it is due within 90 days) sets today (UTC) as the last review date and moves the next review on by the frequency; when that date would not be after today, it moves on from today instead. Month ends are kept: a schedule on the 31st goes 01-31 → 02-28 → 03-31. While a schedule is active, its date is the agreement's review due date on the dashboard and in the agreement list; without one, the review due date of the ACTIVE and APPROVED versions is used. Removing a schedule keeps it as history.
 - Dates are shown in the viewer's local time as `yyyy-MM-dd HH:mm:ss` (date-only values as `yyyy-MM-dd`).
 - A license footer is shown on every page.
 - API documentation is served from `apps/api/openapi.yaml` at `/docs`.

@@ -82,13 +82,20 @@ export type CurrentAgreementRow = {
 
 export type DueReviewRow = {
   agreement_id: Id
-  agreement_version_id: Id
+  /** The current version for a schedule row (null when the agreement has none). */
+  agreement_version_id: Id | null
   agreement_code: string
   agreement_title?: string
   agreement_type_code?: string
-  version_number?: number
+  version_number?: number | null
   review_due_date: string | null
-  days_until_review?: number | null
+  /** Negative when overdue. */
+  days_until_review?: number | string | null
+  /** SCHEDULE: the agreement's review schedule; VERSION: a version's review due date. */
+  review_source?: 'SCHEDULE' | 'VERSION'
+  review_frequency_months?: number | null
+  review_owner_team_id?: Id | null
+  review_owner_team_name?: string | null
 }
 
 export type PendingApprovalRow = {
@@ -210,10 +217,28 @@ export type AuditEntry = {
   changedAt?: string | null
 }
 
+/** An agreement's review schedule. Dates are UTC calendar dates (yyyy-MM-dd). */
+export type ReviewSchedule = {
+  agreementReviewScheduleId: Id
+  agreementId: Id
+  reviewFrequencyMonths: number
+  nextReviewDate: string
+  reviewOwnerTeamId: Id | null
+  reviewOwnerTeamName?: string | null
+  reviewOwnerTeamArchived?: number | boolean | null
+  lastReviewedDate?: string | null
+  isActive: number | boolean
+  createdAt?: string
+  updatedAt?: string
+}
+
 export type AgreementDetail = {
   agreement: Agreement
   versions: AgreementVersion[]
-  reviewSchedules?: MasterRow[]
+  /** All schedules, newest first, deactivated ones included. */
+  reviewSchedules?: ReviewSchedule[]
+  /** The active schedule, or null. */
+  reviewSchedule?: ReviewSchedule | null
   audit?: AuditEntry[]
 }
 

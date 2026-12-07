@@ -106,6 +106,24 @@ export class ApiClient {
     return this.request<AgreementDetail>(`/agreements/${agreementId}/restore`, { method: 'POST' })
   }
 
+  saveReviewSchedule(agreementId: number, payload: { reviewFrequencyMonths: number; nextReviewDate: string; reviewOwnerTeamId: number | null }) {
+    return this.request<AgreementDetail>(`/agreements/${agreementId}/review-schedule`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    })
+  }
+
+  removeReviewSchedule(agreementId: number) {
+    return this.request<AgreementDetail>(`/agreements/${agreementId}/review-schedule`, { method: 'DELETE' })
+  }
+
+  completeReview(agreementId: number, expectedNextReviewDate: string, notes: string | null) {
+    return this.request<AgreementDetail>(`/agreements/${agreementId}/review-schedule/complete`, {
+      method: 'POST',
+      body: JSON.stringify({ expectedNextReviewDate, notes }),
+    })
+  }
+
   getNextAgreementCode(type: 'SLA' | 'OLA', signal?: AbortSignal) {
     return this.request<{ code: string }>(`/agreements/next-code?type=${type}`, { signal })
   }

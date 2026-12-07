@@ -18,6 +18,7 @@ import { authRoutes } from './routes/auth'
 import { bootstrapRoutes } from './routes/bootstrap'
 import { masterRoutes } from './routes/master'
 import { measureRoutes } from './routes/measures'
+import { reviewScheduleRoutes } from './routes/reviewSchedules'
 import { systemRoutes } from './routes/system'
 import { versionRoutes } from './routes/versions'
 
@@ -32,6 +33,7 @@ agreementRoutes(app)
 versionRoutes(app)
 approvalRoutes(app)
 measureRoutes(app)
+reviewScheduleRoutes(app)
 auditRoutes(app)
 
 // ── Startup ───────────────────────────────────────────────────────────────────
