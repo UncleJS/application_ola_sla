@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 UncleJS
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowLeftRight } from 'lucide-react'
 import { useApp } from '../context/useApp'
@@ -8,8 +8,8 @@ import { StatusBadge } from '../components/data/StatusBadge'
 import { Button } from '../components/ui/Button'
 import { Select } from '../components/ui/Select'
 import { ApiError, isAbortError } from '../lib/api'
-import { defaultCompareIds, foldDiff, type NumberedLine } from '../lib/compare'
-import type { AgreementDetail, FieldChange, ListDiff, VersionComparison } from '../lib/types'
+import { defaultCompareIds, describeItemChange, foldDiff, type NumberedLine } from '../lib/compare'
+import type { ComparePartyItem, CompareRaciItem, FieldChange, ListDiff, VersionComparison, VersionList } from '../lib/types'
 
 const optionalId = (value: string | null) => (value && /^\d+$/.test(value) ? Number(value) : null)
 
@@ -19,14 +19,19 @@ export function VersionComparePage() {
   const agreementId = Number(id)
   const { api } = useApp()
   const [searchParams, setSearchParams] = useSearchParams()
-  const [detail, setDetail] = useState<AgreementDetail | null>(null)
+  const [detail, setDetail] = useState<VersionList | null>(null)
   const [comparison, setComparison] = useState<VersionComparison | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
     const controller = new AbortController()
-    api.getAgreement(agreementId, controller.signal)
+    // Another agreement: drop everything from the previous one first.
+    setDetail(null)
+    setComparison(null)
+    setProblem(null)
+    setLoading(true)
+    api.listVersions(agreementId, controller.signal)
       .then(setDetail)
       .catch((e) => {
         if (isAbortError(e)) return
@@ -92,8 +97,9 @@ export function VersionComparePage() {
       {versions.length >= 2 && (
         <div className="flex flex-wrap items-end gap-3 rounded-xl border border-border bg-background-panel p-4">
           <div className="min-w-[200px] flex-1">
-            <label htmlFor="compare-from" className="mb-1 block text-sm text-foreground">From (older)</label>
+            <label htmlFor="compare-from" className="mb-1 block text-sm text-foreground">From</label>
             <Select id="compare-from" value={ids?.from ?? ''} onChange={(e) => choose('from', e.target.value)}>
+              {!ids && <option value="" disabled>Choose a version…</option>}
               {versions.map((v) => (
                 <option key={v.agreementVersionId} value={v.agreementVersionId}>v{v.versionNumber} · {v.versionTitle} ({v.statusCode})</option>
               ))}
@@ -108,8 +114,9 @@ export function VersionComparePage() {
             <ArrowLeftRight aria-hidden="true" className="h-4 w-4" />
           </Button>
           <div className="min-w-[200px] flex-1">
-            <label htmlFor="compare-to" className="mb-1 block text-sm text-foreground">To (newer)</label>
+            <label htmlFor="compare-to" className="mb-1 block text-sm text-foreground">To</label>
             <Select id="compare-to" value={ids?.to ?? ''} onChange={(e) => choose('to', e.target.value)}>
+              {!ids && <option value="" disabled>Choose a version…</option>}
               {versions.map((v) => (
                 <option key={v.agreementVersionId} value={v.agreementVersionId}>v{v.versionNumber} · {v.versionTitle} ({v.statusCode})</option>
               ))}
@@ -161,7 +168,7 @@ function ComparisonView({ comparison: c }: { comparison: VersionComparison }) {
           <ChangeList
             added={c.parties.added.map((p) => `${p.party} as ${p.roleLabel}${p.notes ? ` (${p.notes})` : ''}`)}
             removed={c.parties.removed.map((p) => `${p.party} as ${p.roleLabel}${p.notes ? ` (${p.notes})` : ''}`)}
-            changed={c.parties.changed.map((p) => `${p.to.party} as ${p.to.roleLabel}: notes ${quote(p.from.notes)} → ${quote(p.to.notes)}`)}
+            changed={c.parties.changed.map((p) => `${p.to.party} as ${p.to.roleLabel}: ${describeItemChange<ComparePartyItem>(p.from, p.to, PARTY_FIELDS).join(', ')}`)}
           />
         </Section>
       )}
@@ -199,8 +206,6 @@ function ComparisonView({ comparison: c }: { comparison: VersionComparison }) {
     </div>
   )
 }
-
-const quote = (value: string | null) => (value == null ? '(none)' : `"${value}"`)
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -247,13 +252,16 @@ function ChangeList({ added, removed, changed = [] }: { added: string[]; removed
   )
 }
 
-function RaciChanges({ diff }: { diff: ListDiff<{ role: string; target: string; notes: string | null }> }) {
-  const label = (r: { role: string; target: string; notes: string | null }) => `${r.role}: ${r.target}${r.notes ? ` (${r.notes})` : ''}`
+const PARTY_FIELDS: [keyof ComparePartyItem, string][] = [['roleLabel', 'role'], ['notes', 'notes']]
+const RACI_FIELDS: [keyof CompareRaciItem, string][] = [['role', 'role'], ['notes', 'notes']]
+
+function RaciChanges({ diff }: { diff: ListDiff<CompareRaciItem> }) {
+  const label = (r: CompareRaciItem) => `${r.role}: ${r.target}${r.notes ? ` (${r.notes})` : ''}`
   return (
     <ChangeList
       added={diff.added.map(label)}
       removed={diff.removed.map(label)}
-      changed={diff.changed.map((r) => `${r.to.role}: ${r.to.target}, notes ${quote(r.from.notes)} → ${quote(r.to.notes)}`)}
+      changed={diff.changed.map((r) => `${r.to.role}: ${r.to.target}: ${describeItemChange<CompareRaciItem>(r.from, r.to, RACI_FIELDS).join(', ')}`)}
     />
   )
 }
@@ -277,9 +285,15 @@ function Marker({ op }: { op: keyof typeof MARKERS }) {
 function DocumentDiff({ document }: { document: VersionComparison['document'] }) {
   const segments = useMemo(() => foldDiff(document.lines), [document.lines])
   const [opened, setOpened] = useState<Set<number>>(new Set())
+  // After expanding a fold, focus moves to its first line (the button is gone).
+  const focusRow = useRef<HTMLTableRowElement | null>(null)
+  const [focusSegment, setFocusSegment] = useState<number | null>(null)
+  useEffect(() => {
+    if (focusSegment != null) focusRow.current?.focus()
+  }, [focusSegment])
 
   if (document.tooLarge) {
-    return <p className="text-sm text-foreground">The documents differ too much to show a line-by-line comparison.</p>
+    return <p className="text-sm text-foreground">The documents are too large, or differ too much, to show a line-by-line comparison.</p>
   }
   if (document.lines.length === 0) return <p className="text-sm text-foreground">Neither version has a document body.</p>
   if (document.added + document.removed === 0) return <p className="text-sm text-foreground">The document is unchanged.</p>
@@ -288,6 +302,14 @@ function DocumentDiff({ document }: { document: VersionComparison['document'] })
     <div className="overflow-x-auto rounded-md border border-border font-mono text-xs text-foreground">
       <table className="w-full border-collapse">
         <caption className="sr-only">Line changes in the document. Removed lines are marked minus, added lines plus.</caption>
+        <thead className="sr-only">
+          <tr>
+            <th scope="col">Old line</th>
+            <th scope="col">New line</th>
+            <th scope="col">Change</th>
+            <th scope="col">Text</th>
+          </tr>
+        </thead>
         <tbody>
           {segments.map((segment, index) =>
             segment.kind === 'skip' && !opened.has(index) ? (
@@ -296,14 +318,19 @@ function DocumentDiff({ document }: { document: VersionComparison['document'] })
                   <button
                     type="button"
                     className="underline-offset-2 hover:underline"
-                    onClick={() => setOpened((prev) => new Set(prev).add(index))}
+                    onClick={() => {
+                      setOpened((prev) => new Set(prev).add(index))
+                      setFocusSegment(index)
+                    }}
                   >
                     Show {segment.lines.length} unchanged lines
                   </button>
                 </td>
               </tr>
             ) : (
-              segment.lines.map((line, i) => <DiffRow key={`${index}-${i}`} line={line} />)
+              segment.lines.map((line, i) => (
+                <DiffRow key={`${index}-${i}`} line={line} rowRef={i === 0 && index === focusSegment ? focusRow : undefined} />
+              ))
             ),
           )}
         </tbody>
@@ -312,11 +339,11 @@ function DocumentDiff({ document }: { document: VersionComparison['document'] })
   )
 }
 
-function DiffRow({ line }: { line: NumberedLine }) {
+function DiffRow({ line, rowRef }: { line: NumberedLine; rowRef?: React.Ref<HTMLTableRowElement> }) {
   const tone = line.op === 'add' ? 'bg-primary/15' : line.op === 'remove' ? 'bg-danger/10' : ''
   const sign = line.op === 'add' ? '+' : line.op === 'remove' ? '−' : ' '
   return (
-    <tr className={tone}>
+    <tr ref={rowRef} tabIndex={rowRef ? -1 : undefined} className={`${tone} focus:outline focus:outline-2 focus:outline-primary`}>
       <td className="w-10 select-none border-r border-border px-2 text-right align-top">{line.fromLine ?? ''}</td>
       <td className="w-10 select-none border-r border-border px-2 text-right align-top">{line.toLine ?? ''}</td>
       <td className="w-5 select-none px-1 text-center align-top">

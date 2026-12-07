@@ -1733,21 +1733,25 @@ paths:
         services, parties, RACI and measures (matched by name; changed ones list
         their changed fields and RACI), and a line diff of the document body.
         Empty text and null count as the same; DECIMAL padding is dropped
-        ('99.5000' is '99.5'). Team, client and supplier names include archived
-        records. `document.tooLarge` is true, with no lines, when the diff would
-        take more than 2000 line edits or the two bodies have over 50000 lines.
+        ('99.5000' is '99.5'); line ends are normalised and a final newline is
+        ignored. Team, client and supplier names include archived records.
+        `document.tooLarge` is true, with no lines, when the diff would take more
+        than 2000 line edits, more than 50000 differing lines (after the common
+        start and end), or too much work.
         `404` when either version is not on this agreement; `422` when they are
-        the same version or a parameter is missing.
+        the same version, or a parameter is missing or not a positive integer.
       parameters:
         - $ref: '#/components/parameters/AgreementId'
         - name: from
           in: query
           required: true
-          schema: { type: integer, minimum: 1 }
+          description: Agreement version id.
+          schema: { type: string, pattern: '^[0-9]{1,10}$' }
         - name: to
           in: query
           required: true
-          schema: { type: integer, minimum: 1 }
+          description: Agreement version id.
+          schema: { type: string, pattern: '^[0-9]{1,10}$' }
       responses:
         '200':
           description: The comparison
@@ -1762,6 +1766,39 @@ paths:
         '422':
           $ref: '#/components/responses/ValidationError'
   /agreements/{agreementId}/versions:
+    get:
+      tags: [Agreements]
+      summary: List the agreement's versions without their content, newest first
+      parameters:
+        - $ref: '#/components/parameters/AgreementId'
+      responses:
+        '200':
+          description: The agreement and its versions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [agreement, versions]
+                properties:
+                  agreement:
+                    type: object
+                    required: [agreementId, agreementCode, agreementTitle]
+                    properties:
+                      agreementId: { type: integer }
+                      agreementCode: { type: string }
+                      agreementTitle: { type: string }
+                  versions:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: '#/components/schemas/CompareVersionHeader'
+                        - type: object
+                          properties:
+                            isCurrent: { type: integer, enum: [0, 1] }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
     post:
       tags: [Agreements]
       summary: Clone an existing version into a new draft (clones non-archived measures and their RACI)
@@ -2642,6 +2679,7 @@ components:
           items: { $ref: '#/components/schemas/FieldChange' }
         services:
           type: object
+          required: [added, removed]
           properties:
             added: { type: array, items: { type: string } }
             removed: { type: array, items: { type: string } }
@@ -2661,6 +2699,7 @@ components:
         raci: { $ref: '#/components/schemas/CompareRaciDiff' }
         measures:
           type: object
+          required: [added, removed, changed, unchanged]
           properties:
             added: { type: array, items: { type: string }, description: Measure names. }
             removed: { type: array, items: { type: string } }
@@ -2675,6 +2714,7 @@ components:
             unchanged: { type: integer }
         document:
           type: object
+          required: [tooLarge, added, removed, lines]
           properties:
             tooLarge: { type: boolean }
             added: { type: integer }
@@ -2688,6 +2728,7 @@ components:
                   text: { type: string }
     CompareVersionHeader:
       type: object
+      required: [agreementVersionId, versionNumber, versionTitle, statusCode]
       properties:
         agreementVersionId: { type: integer }
         versionNumber: { type: integer }
@@ -2695,6 +2736,7 @@ components:
         statusCode: { type: string }
     FieldChange:
       type: object
+      required: [field, label, from, to]
       properties:
         field: { type: string }
         label: { type: string }

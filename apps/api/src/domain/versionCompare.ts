@@ -13,8 +13,10 @@ export type DiffOp = { op: 'equal' | 'add' | 'remove'; text: string }
 
 /** Above this many edits the document diff is not computed (memory grows with its square). */
 export const MAX_DIFF_EDITS = 2000
-/** Above this many lines (both sides together) the document diff is not computed. */
+/** Above this many differing lines (both sides, after the common start and end) the diff is not computed. */
 export const MAX_DIFF_LINES = 50_000
+/** Upper bound on the diagonal steps the search may take, so one request cannot hold the event loop. */
+export const MAX_DIFF_WORK = 20_000_000
 
 export function splitLines(text: string | null | undefined): string[] {
   if (text == null || text === '') return []
@@ -24,11 +26,16 @@ export function splitLines(text: string | null | undefined): string[] {
   return lines
 }
 
+export type DiffLimits = { maxEdits?: number; maxLines?: number; maxWork?: number }
+
 /**
  * The shortest line edit script from `a` to `b` (Myers' O(ND) algorithm), or
- * null when it needs more than `maxEdits` insertions and deletions.
+ * null when it is beyond the limits: more than `maxEdits` insertions and
+ * deletions, more than `maxLines` lines left after the common start and end,
+ * or more than `maxWork` search steps.
  */
-export function diffLines(a: string[], b: string[], maxEdits = MAX_DIFF_EDITS): DiffOp[] | null {
+export function diffLines(a: string[], b: string[], limits: DiffLimits = {}): DiffOp[] | null {
+  const { maxEdits = MAX_DIFF_EDITS, maxLines = MAX_DIFF_LINES, maxWork = MAX_DIFF_WORK } = limits
   // The common prefix and suffix need no search.
   let start = 0
   while (start < a.length && start < b.length && a[start] === b[start]) start++
@@ -38,34 +45,55 @@ export function diffLines(a: string[], b: string[], maxEdits = MAX_DIFF_EDITS): 
     endA--
     endB--
   }
+  if (endA - start + (endB - start) > maxLines) return null
   const head: DiffOp[] = a.slice(0, start).map((text) => ({ op: 'equal', text }))
   const tail: DiffOp[] = a.slice(endA).map((text) => ({ op: 'equal', text }))
-  const middle = myers(a.slice(start, endA), b.slice(start, endB), maxEdits)
+  const middle = myers(a.slice(start, endA), b.slice(start, endB), maxEdits, maxWork)
   return middle ? [...head, ...middle, ...tail] : null
 }
 
-function myers(a: string[], b: string[], maxEdits: number): DiffOp[] | null {
+/** Each distinct line as a small integer, so the search compares numbers, not strings. */
+function intern(a: string[], b: string[]): [Int32Array, Int32Array] {
+  const ids = new Map<string, number>()
+  const map = (lines: string[]) => Int32Array.from(lines, (line) => {
+    let id = ids.get(line)
+    if (id === undefined) {
+      id = ids.size
+      ids.set(line, id)
+    }
+    return id
+  })
+  return [map(a), map(b)]
+}
+
+function myers(a: string[], b: string[], maxEdits: number, maxWork: number): DiffOp[] | null {
   const n = a.length
   const m = b.length
   if (n === 0) return b.map((text) => ({ op: 'add', text }))
   if (m === 0) return a.map((text) => ({ op: 'remove', text }))
+  const [ia, ib] = intern(a, b)
   const limit = Math.min(n + m, maxEdits)
   const offset = limit + 1
   const v = new Int32Array(2 * limit + 3)
   // trace[d] holds v for diagonals -d..d before step d.
   const trace: Int32Array[] = []
+  let work = 0
   for (let d = 0; d <= limit; d++) {
     trace.push(v.slice(offset - d, offset + d + 1))
+    work += d + 1
     for (let k = -d; k <= d; k += 2) {
       let x = k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1]) ? v[offset + k + 1] : v[offset + k - 1] + 1
       let y = x - k
-      while (x < n && y < m && a[x] === b[y]) {
+      const startX = x
+      while (x < n && y < m && ia[x] === ib[y]) {
         x++
         y++
       }
+      work += x - startX
       v[offset + k] = x
       if (x >= n && y >= m) return backtrack(a, b, trace, d)
     }
+    if (work > maxWork) return null
   }
   return null
 }
@@ -111,7 +139,7 @@ export type DocumentDiff = {
 export function diffDocuments(from: string | null | undefined, to: string | null | undefined): DocumentDiff {
   const a = splitLines(from)
   const b = splitLines(to)
-  const lines = a.length + b.length > MAX_DIFF_LINES ? null : diffLines(a, b)
+  const lines = diffLines(a, b)
   if (!lines) return { tooLarge: true, added: 0, removed: 0, lines: [] }
   return {
     tooLarge: false,

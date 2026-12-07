@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 UncleJS
 import { describe, expect, test } from 'bun:test'
-import { defaultCompareIds, foldDiff, numberLines } from '../src/lib/compare'
+import { defaultCompareIds, describeItemChange, foldDiff, numberLines } from '../src/lib/compare'
 import type { DiffLine } from '../src/lib/types'
 
 const eq = (text: string): DiffLine => ({ op: 'equal', text })
@@ -48,10 +48,11 @@ describe('defaultCompareIds', () => {
     expect(defaultCompareIds(versions)).toEqual({ from: 10, to: 20 })
   })
 
-  test('a requested version is compared with the one before it, or the next for v1', () => {
+  test('a requested version is compared with the one before it; v1 with v2, older first', () => {
     expect(defaultCompareIds(versions, 30)).toEqual({ from: 20, to: 30 })
-    expect(defaultCompareIds(versions, 10)).toEqual({ from: 20, to: 10 })
+    expect(defaultCompareIds(versions, 10)).toEqual({ from: 10, to: 20 })
     expect(defaultCompareIds(versions, 30, 10)).toEqual({ from: 10, to: 30 })
+    expect(defaultCompareIds(versions, 10, 30)).toEqual({ from: 30, to: 10 })
   })
 
   test('null for unknown versions, the same version twice, or fewer than two versions', () => {
@@ -59,5 +60,15 @@ describe('defaultCompareIds', () => {
     expect(defaultCompareIds(versions, 30, 99)).toBeNull()
     expect(defaultCompareIds(versions, 30, 30)).toBeNull()
     expect(defaultCompareIds([versions[0]])).toBeNull()
+  })
+})
+
+describe('describeItemChange', () => {
+  test('lists only the fields that differ', () => {
+    const from = { roleLabel: 'customer', notes: null as string | null }
+    const to = { roleLabel: 'Customer', notes: null as string | null }
+    expect(describeItemChange(from, to, [['roleLabel', 'role'], ['notes', 'notes']])).toEqual(['role "customer" → "Customer"'])
+    expect(describeItemChange(from, { ...from, notes: 'x' }, [['notes', 'notes']])).toEqual(['notes (none) → "x"'])
+    expect(describeItemChange(from, from, [['roleLabel', 'role']])).toEqual([])
   })
 })

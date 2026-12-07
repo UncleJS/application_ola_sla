@@ -56,8 +56,28 @@ describe('diffLines', () => {
   test('gives up beyond the edit limit', () => {
     const a = Array.from({ length: 50 }, (_, i) => `a${i}`)
     const b = Array.from({ length: 50 }, (_, i) => `b${i}`)
-    expect(diffLines(a, b, 10)).toBeNull()
-    expect(diffLines(a, b, 100)).not.toBeNull()
+    expect(diffLines(a, b, { maxEdits: 10 })).toBeNull()
+    expect(diffLines(a, b, { maxEdits: 100 })).not.toBeNull()
+    expect(diffLines(a, b, { maxLines: 99 })).toBeNull()
+    expect(diffLines(a, b, { maxWork: 50 })).toBeNull()
+  })
+
+  test('the line limit counts only what differs, so large near-identical documents still diff', () => {
+    const a = Array.from({ length: 40_000 }, (_, i) => `line ${i}`)
+    const b = [...a]
+    b[20_000] = 'changed'
+    const ops = diffLines(a, b)!
+    expect(ops.filter((o) => o.op !== 'equal')).toEqual([{ op: 'remove', text: 'line 20000' }, { op: 'add', text: 'changed' }])
+    expect(diffLines(a, [...a])!.every((o) => o.op === 'equal')).toBe(true)
+  })
+
+  test('repetitive input stays within the work budget', () => {
+    const a = Array.from({ length: 20_000 }, (_, i) => (i % 2 ? 'x' : 'y'))
+    const b = Array.from({ length: 20_000 }, (_, i) => (i % 3 ? 'x' : 'y'))
+    const started = performance.now()
+    const ops = diffLines(a, b)
+    expect(performance.now() - started).toBeLessThan(5000)
+    if (ops) expect(sides(ops)).toEqual({ a, b })
   })
 })
 

@@ -288,3 +288,9 @@ export type VersionComparison = {
   }
   document: { tooLarge: boolean; added: number; removed: number; lines: DiffLine[] }
 }
+
+/** GET /agreements/{id}/versions: the versions without their content, newest first. */
+export type VersionList = {
+  agreement: { agreementId: Id; agreementCode: string; agreementTitle: string }
+  versions: (CompareVersionHeader & { isCurrent?: number | boolean })[]
+}

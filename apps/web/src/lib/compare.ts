@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 UncleJS
 
-import type { AgreementVersion, DiffLine } from './types'
+import type { DiffLine } from './types'
 
 /** A diff line with its line numbers on each side (null where the line does not exist). */
 export type NumberedLine = DiffLine & { fromLine: number | null; toLine: number | null }
@@ -54,11 +54,21 @@ export function foldDiff(lines: DiffLine[], context = 3, minFold = 2): DiffSegme
 /**
  * The versions to compare when the page opens: `to` is the requested version
  * (or the current one, or the newest), `from` the newest version older than
- * it (or, for the first version, the next one). Null when there are fewer
- * than two versions or a requested one is not on the agreement.
+ * it. For the first version, it is compared with the next one, older first.
+ * Two requested versions are kept as given (either order). Null when there
+ * are fewer than two versions or a requested one is not on the agreement.
  */
+/**
+ * What differs between two matched items, as "Label: before → after" parts,
+ * for the given fields. Empty when they are the same.
+ */
+export function describeItemChange<T extends Record<string, unknown>>(from: T, to: T, fields: [key: keyof T, label: string][]): string[] {
+  const show = (value: unknown) => (value == null || value === '' ? '(none)' : `"${String(value)}"`)
+  return fields.filter(([key]) => from[key] !== to[key]).map(([key, label]) => `${label} ${show(from[key])} → ${show(to[key])}`)
+}
+
 export function defaultCompareIds(
-  versions: Pick<AgreementVersion, 'agreementVersionId' | 'versionNumber' | 'isCurrent'>[],
+  versions: { agreementVersionId: number; versionNumber: number; isCurrent?: number | boolean }[],
   requestedTo?: number | null,
   requestedFrom?: number | null,
 ): { from: number; to: number } | null {
@@ -73,8 +83,12 @@ export function defaultCompareIds(
   if (requestedFrom != null && !from) return null
   if (!from) {
     const older = sorted.filter((v) => v.versionNumber < to.versionNumber)
-    from = older[older.length - 1] ?? sorted.find((v) => v.versionNumber > to.versionNumber)
+    from = older[older.length - 1]
+    if (!from) {
+      const newer = sorted.find((v) => v.versionNumber > to.versionNumber)
+      return newer ? { from: to.agreementVersionId, to: newer.agreementVersionId } : null
+    }
   }
-  if (!from || from.agreementVersionId === to.agreementVersionId) return null
+  if (from.agreementVersionId === to.agreementVersionId) return null
   return { from: from.agreementVersionId, to: to.agreementVersionId }
 }
