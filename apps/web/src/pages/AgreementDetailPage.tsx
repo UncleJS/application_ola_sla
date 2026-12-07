@@ -215,7 +215,7 @@ export function AgreementDetailPage() {
       <ConfirmDialog
         open={cloneConfirm}
         title="Clone current version?"
-        message="This will create a new DRAFT version based on the current version, copying all fields, services, RACI assignments, and measures."
+        message="This will create a new DRAFT version based on the current version, copying all fields, services, parties, RACI assignments, and measures."
         confirmLabel="Clone"
         pending={busy}
         onConfirm={handleClone}
@@ -325,6 +325,24 @@ function VersionRow({ version, userMap, teamMap, clientMap, supplierMap, readOnl
           <div>
             <h3 className="mb-1 text-xs font-semibold text-foreground">Change Summary</h3>
             <p className="text-sm text-foreground">{version.summaryOfChanges}</p>
+          </div>
+        )}
+
+        {(version.parties ?? []).length > 0 && (
+          <div>
+            <h3 className="mb-2 text-xs font-semibold text-foreground">Parties</h3>
+            <ul className="flex flex-wrap gap-2">
+              {(version.parties ?? []).map((p, i) => {
+                const name = p.internalTeamId ? (teamMap[p.internalTeamId] ?? `team#${p.internalTeamId}`)
+                  : p.clientId ? (clientMap[p.clientId] ?? `client#${p.clientId}`)
+                  : p.supplierId ? (supplierMap[p.supplierId] ?? `supp#${p.supplierId}`) : '—'
+                return (
+                  <li key={p.agreementPartyId ?? i} className="rounded border border-border px-2 py-0.5 text-xs text-foreground" title={p.notes ?? undefined}>
+                    <span className="font-bold">{p.roleLabel}</span> · {name}
+                  </li>
+                )
+              })}
+            </ul>
           </div>
         )}
 

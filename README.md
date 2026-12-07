@@ -292,7 +292,7 @@ The API is defined spec-first in `apps/api/openapi.yaml` and always served at `/
 | **Auth** | User login and JWT token issuance (tokens expire per `JWT_EXPIRES_IN`); self-service password change (`POST /auth/change-password`), which signs out the user's other sessions |
 | **Bootstrap** | Health check, lookup + master data payload |
 | **Master Data** | Clients, business units, teams, suppliers, services, users, measure lookups — create / update / **archive** / **restore** (mutations are admin-only) |
-| **Agreements** | SLA/OLA document CRUD, versioning, approval workflows, **archive** / **restore** (admins, the owning team, or the creator when there is no owning team; a reason is required) |
+| **Agreements** | SLA/OLA document CRUD, versioning, approval workflows, **archive** / **restore** (admins, the owning team, or the creator when there is no owning team; a reason is required). Each version names its **parties** (client, supplier or team, each with a role such as Customer or Service provider), replaced as a whole via `PUT /agreement-versions/{id}/parties` and copied to new versions |
 | **Measures** | KPI definitions and metric tracking (measure names are unique per version) |
 | **Dashboard** | Aggregated summary views |
 | **Audit** | Immutable change history across all entities (paginated via `limit`/`offset`) |
@@ -313,6 +313,7 @@ The API is defined spec-first in `apps/api/openapi.yaml` and always served at `/
 
 - Dark theme by default, with a light toggle in the header; the choice is saved in `localStorage`.
 - Your name in the header opens **Change password** (current password plus the new one twice). Your other sessions are signed out; this one stays signed in, and other tabs in the same browser pick up the new session.
+- The version editor has a **Parties** panel next to the RACI; the agreement page lists each version's parties.
 - Dates are shown in the viewer's local time as `yyyy-MM-dd HH:mm:ss` (date-only values as `yyyy-MM-dd`).
 - A license footer is shown on every page.
 - API documentation is served from `apps/api/openapi.yaml` at `/docs`.
