@@ -2385,6 +2385,59 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/ValidationError'
+  /agreement-versions/{agreementVersionId}/export:
+    get:
+      tags: [Agreements]
+      summary: Export a version as Markdown or HTML
+      description: |
+        A standalone document for readers without an account: agreement and
+        version details, services, parties, RACI, measures (with their RACI),
+        the document body and the approval record (voided approvals left out).
+        Any signed-in user may export any version; versions that are not
+        APPROVED, ACTIVE or SUPERSEDED (or RETIRED with an approval date) carry
+        a "not approved" note, and
+        an archived agreement says so. Timestamps are `yyyy-MM-dd HH:mm:ss UTC`,
+        dates `yyyy-MM-dd`; both formats end with the export time and the
+        license footer.
+
+        - `md`: user text is escaped so it cannot add Markdown links, images or
+          HTML (renderers may still autolink bare URLs); a MARKDOWN body is
+          included with its headings moved under "Document", an open code fence
+          or HTML comment closed, TEXT and HTML bodies as fenced code blocks.
+        - `html`: one self-contained page (inline styles, light and dark,
+          print-friendly). A MARKDOWN body is rendered with headings, lists,
+          block quotes, tables, code, emphasis and http(s)/mailto links, any
+          raw HTML in it shown as text; an HTML body is reduced to an allowlist
+          of formatting tags (balanced, headings moved two levels down), with
+          only http(s)/mailto link targets kept; a
+          TEXT body is preformatted. A Content-Security-Policy meta tag blocks
+          scripts and remote loads.
+
+        Always `Content-Disposition: attachment` (`<agreementCode>-v<n>.md` or
+        `.html`), `X-Content-Type-Options: nosniff`, a sandboxing
+        `Content-Security-Policy` and `Cache-Control: private, no-store`.
+        `422` when `format` is missing or not `md` / `html`.
+      parameters:
+        - $ref: '#/components/parameters/AgreementVersionId'
+        - name: format
+          in: query
+          required: true
+          schema: { type: string, enum: [md, html] }
+      responses:
+        '200':
+          description: The exported document
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+          content:
+            text/markdown: { schema: { type: string } }
+            text/html: { schema: { type: string } }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /agreement-versions/{agreementVersionId}/attachments:
     get:
       tags: [Attachments]

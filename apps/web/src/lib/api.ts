@@ -18,6 +18,10 @@ import type {
   VersionComparison,
   VersionList,
 } from './types'
+import { fileNameFromDisposition } from './download'
+
+/** Formats GET /agreement-versions/{id}/export offers. */
+export type ExportFormat = 'md' | 'html'
 
 export type ApiConfig = {
   baseUrl: string
@@ -107,6 +111,13 @@ export class ApiClient {
   async downloadAttachment(attachmentId: number, signal?: AbortSignal): Promise<Blob> {
     const response = await this.send(`/attachments/${attachmentId}/download`, { signal })
     return response.blob()
+  }
+
+  /** A version exported as Markdown or HTML, with the server's file name. */
+  async exportVersion(versionId: number, format: ExportFormat, signal?: AbortSignal): Promise<{ blob: Blob; fileName: string }> {
+    const response = await this.send(`/agreement-versions/${versionId}/export?format=${format}`, { signal })
+    const fileName = fileNameFromDisposition(response.headers.get('content-disposition'), `agreement-version-${versionId}.${format}`)
+    return { blob: await response.blob(), fileName }
   }
 
   archiveAttachment(attachmentId: number, reason: string | null) {

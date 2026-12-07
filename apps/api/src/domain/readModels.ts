@@ -276,9 +276,10 @@ export async function getAgreementDetail(agreementId: number, onlyVersionIds?: n
           .from(agreementRaci)
           .innerJoin(raciRole, eq(agreementRaci.raciRoleId, raciRole.raciRoleId))
           .where(inArray(agreementRaci.agreementVersionId, versionIds))
+          .orderBy(agreementRaci.agreementRaciId)
       : Promise.resolve([]),
     hasVersions
-      ? db.select().from(agreementParty).where(inArray(agreementParty.agreementVersionId, versionIds))
+      ? db.select().from(agreementParty).where(inArray(agreementParty.agreementVersionId, versionIds)).orderBy(agreementParty.agreementPartyId)
       : Promise.resolve([]),
     hasVersions
       ? db
@@ -314,6 +315,7 @@ export async function getAgreementDetail(agreementId: number, onlyVersionIds?: n
           .innerJoin(raciRole, eq(agreementMeasureRaci.raciRoleId, raciRole.raciRoleId))
           .innerJoin(agreementMeasure, eq(agreementMeasureRaci.agreementMeasureId, agreementMeasure.agreementMeasureId))
           .where(and(inArray(agreementMeasure.agreementVersionId, versionIds), isNull(agreementMeasure.archivedAt)))
+          .orderBy(agreementMeasureRaci.agreementMeasureRaciId)
       : Promise.resolve([]),
   ])
 
