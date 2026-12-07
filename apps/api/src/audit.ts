@@ -46,6 +46,25 @@ export async function writeAudit(
   })
 }
 
+/** Write many audit rows in a few multi-row inserts (e.g. one CREATE per imported result). */
+export async function writeAuditMany(
+  exec: Executor,
+  entries: { entityType: string; entityId: number; actionType: string; oldData: unknown; newData: unknown }[],
+  userId: number | null,
+) {
+  for (let i = 0; i < entries.length; i += 500) {
+    await exec.insert(auditLog).values(entries.slice(i, i + 500).map((e) => ({
+      entityType: e.entityType,
+      entityId: e.entityId,
+      actionType: e.actionType,
+      changedByUserId: userId,
+      oldData: sanitizeAuditData(e.oldData) as never,
+      newData: sanitizeAuditData(e.newData) as never,
+      changedAt: sql`UTC_TIMESTAMP()`,
+    })))
+  }
+}
+
 /** Non-admins never see the before/after data of user-account audit rows. */
 export function redactAuditForViewer<T extends { entityType: string }>(rows: T[], viewer: AuthUser): T[] {
   if (viewer.isAdmin) return rows

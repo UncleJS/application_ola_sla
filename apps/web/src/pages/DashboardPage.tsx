@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useApp, useBootstrapMaps } from '../context/useApp'
 import { StatusBadge } from '../components/data/StatusBadge'
+import { CompliancePanel } from '../components/dashboard/CompliancePanel'
 import { isAbortError } from '../lib/api'
 import type { DashboardReviews } from '../lib/types'
 import { formatDateOnly } from '../lib/format'
@@ -55,6 +56,8 @@ export function DashboardPage() {
         <StatCard label="Missing Accountable" value={missingAccountable.length} accent={missingAccountable.length > 0 ? 'danger' : 'default'} />
         <StatCard label="Total Agreements" value={agreementCount} />
       </div>
+
+      <CompliancePanel />
 
       <div className="grid gap-6 lg:grid-cols-2">
         <section aria-labelledby="due-reviews-heading" className="space-y-3 rounded-xl border border-border bg-background-panel p-5">

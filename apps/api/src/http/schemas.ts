@@ -107,6 +107,8 @@ export const MeasureBody = t.Object({
   measurementUnitId: OptId,
   targetValue: OptDecimal,
   thresholdValue: OptDecimal,
+  /** null or omitted on create: automatic (from the threshold's side of the target). */
+  higherIsBetter: t.Optional(t.Nullable(t.Boolean())),
   formula: OptText,
   measurementSource: OptText,
   measurementFrequencyId: OptId,

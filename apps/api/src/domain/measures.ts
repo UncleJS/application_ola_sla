@@ -40,6 +40,9 @@ export async function writeMeasureHistory(exec: Executor, measureId: number, cha
   })
 }
 
+/** true/false → 1/0; null stays null (automatic); undefined stays undefined (keep). */
+const directionValue = (value: boolean | null | undefined) => (value == null ? value : value ? 1 : 0)
+
 export function measureValues(body: MeasureInput) {
   return {
     measureCategoryId: body.measureCategoryId ?? null,
@@ -48,6 +51,7 @@ export function measureValues(body: MeasureInput) {
     measurementUnitId: body.measurementUnitId ?? null,
     targetValue: parseDecimal(body.targetValue, 'targetValue'),
     thresholdValue: parseDecimal(body.thresholdValue, 'thresholdValue'),
+    higherIsBetter: directionValue(body.higherIsBetter) ?? null,
     formula: body.formula ?? null,
     measurementSource: body.measurementSource ?? null,
     measurementFrequencyId: body.measurementFrequencyId ?? null,
@@ -66,6 +70,7 @@ export function measureUpdateValues(body: MeasureInput) {
       measurementUnitId: body.measurementUnitId,
       targetValue: body.targetValue === undefined ? undefined : parseDecimal(body.targetValue, 'targetValue'),
       thresholdValue: body.thresholdValue === undefined ? undefined : parseDecimal(body.thresholdValue, 'thresholdValue'),
+      higherIsBetter: directionValue(body.higherIsBetter),
       formula: body.formula,
       measurementSource: body.measurementSource,
       measurementFrequencyId: body.measurementFrequencyId,

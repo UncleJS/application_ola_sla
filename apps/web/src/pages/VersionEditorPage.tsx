@@ -26,6 +26,10 @@ import { ApiError, isAbortError } from '../lib/api'
 import type { Agreement, AgreementVersion, Measure } from '../lib/types'
 import { dateOnlyError, formatDateOnly, toDateOnlyValue } from '../lib/format'
 import { fieldA11y, focusFirstInvalid, hasErrors, type FieldErrors } from '../lib/formErrors'
+import { DIRECTION_OPTIONS, directionChoice, directionPayload, RECORDABLE_VERSION_STATUSES, VERSION_CSV_TEMPLATE, type DirectionChoice } from '../lib/results'
+import { SlideOver } from '../components/layout/SlideOver'
+import { MeasureResultsPanel } from '../components/results/MeasureResultsPanel'
+import { ResultImport } from '../components/results/ResultImport'
 
 const emptyMeasureForm = {
   measureCategoryId: '',
@@ -34,6 +38,7 @@ const emptyMeasureForm = {
   measurementUnitId: '',
   targetValue: '',
   thresholdValue: '',
+  higherIsBetter: '' as DirectionChoice,
   formula: '',
   measurementSource: '',
   measurementFrequencyId: '',
@@ -122,6 +127,9 @@ export function VersionEditorPage() {
   const [showArchivedMeasures, setShowArchivedMeasures] = useState(false)
   const [archivedMeasures, setArchivedMeasures] = useState<Measure[]>([])
   const [expandedMeasureId, setExpandedMeasureId] = useState<number | null>(null)
+  // Measure results (KPI actuals): the measure whose results panel is open, and the version-level CSV import.
+  const [resultsMeasureId, setResultsMeasureId] = useState<number | null>(null)
+  const [versionImportOpen, setVersionImportOpen] = useState(false)
 
   // Approvers (explicit picker, separate from RACI)
   const [selectedApproverIds, setSelectedApproverIds] = useState<number[]>([])
@@ -408,6 +416,7 @@ export function VersionEditorPage() {
       measurementUnitId: m.measurementUnitId ? String(m.measurementUnitId) : '',
       targetValue: m.targetValue ?? '',
       thresholdValue: m.thresholdValue ?? '',
+      higherIsBetter: directionChoice(m.higherIsBetter),
       formula: m.formula ?? '',
       measurementSource: m.measurementSource ?? '',
       measurementFrequencyId: m.measurementFrequencyId ? String(m.measurementFrequencyId) : '',
@@ -452,6 +461,7 @@ export function VersionEditorPage() {
         measurementUnitId: measureForm.measurementUnitId ? Number(measureForm.measurementUnitId) : null,
         targetValue: measureForm.targetValue || null,
         thresholdValue: measureForm.thresholdValue || null,
+        higherIsBetter: directionPayload(measureForm.higherIsBetter),
         formula: measureForm.formula || null,
         measurementSource: measureForm.measurementSource || null,
         measurementFrequencyId: measureForm.measurementFrequencyId ? Number(measureForm.measurementFrequencyId) : null,
@@ -537,6 +547,9 @@ export function VersionEditorPage() {
   if (!versionForm || !version) return <p className="p-8 text-center text-foreground">Version not found.</p>
 
   const canEdit = EDITABLE_STATUSES.includes(version.statusCode) && !agreement?.archivedAt
+  // Results are recorded against approved (or later) versions; reading them is always allowed.
+  const hasResults = RECORDABLE_VERSION_STATUSES.includes(version.statusCode)
+  const canRecord = hasResults && !agreement?.archivedAt
   const underReview = version.statusCode === 'UNDER_REVIEW'
   const canSubmit = canEdit
   // Only an assigned approver with an open (pending, non-voided) approval may decide.
@@ -755,6 +768,11 @@ export function VersionEditorPage() {
       <section aria-labelledby="ve-measures-heading" className="overflow-hidden rounded-xl border border-border bg-background-panel">
         <div className="flex items-center justify-between border-b border-border px-5 py-4">
           <h2 id="ve-measures-heading" className="font-semibold text-foreground">Measures ({measures.length})</h2>
+          {canRecord && measures.length > 0 && (
+            <Button variant="secondary" className="px-2.5 py-1.5 text-xs" onClick={() => setVersionImportOpen(true)}>
+              Import results (CSV)
+            </Button>
+          )}
           {canEdit && (
             <Button variant="secondary" className="px-2.5 py-1.5 text-xs" aria-pressed={showArchivedMeasures} onClick={() => void toggleArchivedMeasures()}>
               {showArchivedMeasures ? 'Hide archived' : 'Show archived'}
@@ -782,6 +800,7 @@ export function VersionEditorPage() {
                   raciDraft={measureRaciDraft[m.agreementMeasureId] ?? []}
                   onRaciChange={(draft) => setMeasureRaciDraft((c) => ({ ...c, [m.agreementMeasureId]: draft }))}
                   onRaciSave={() => saveMeasureRaci(m.agreementMeasureId)}
+                  onResults={hasResults ? () => setResultsMeasureId(m.agreementMeasureId) : undefined}
                 />
               </li>
             ))}
@@ -816,6 +835,21 @@ export function VersionEditorPage() {
                 <div>
                   <label htmlFor="ve-measure-threshold" className={labelClass}>Threshold value</label>
                   <Input id="ve-measure-threshold" className="mt-1" value={measureForm.thresholdValue} onChange={(e) => patchMeasure({ thresholdValue: e.target.value })} placeholder="e.g. 99.0" />
+                </div>
+                <div>
+                  <label htmlFor="ve-measure-direction" className={labelClass}>Better when</label>
+                  <Select
+                    id="ve-measure-direction"
+                    className="mt-1"
+                    aria-describedby="ve-measure-direction-hint"
+                    value={measureForm.higherIsBetter}
+                    onChange={(e) => patchMeasure({ higherIsBetter: e.target.value as DirectionChoice })}
+                  >
+                    {DIRECTION_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                  </Select>
+                  <p id="ve-measure-direction-hint" className="mt-1 text-xs text-foreground">
+                    Automatic: a threshold below the target means higher is better, above it lower is better.
+                  </p>
                 </div>
                 <div>
                   <label htmlFor="ve-measure-unit" className={labelClass}>Unit</label>
@@ -949,13 +983,25 @@ export function VersionEditorPage() {
         onConfirm={() => decideApproval('REJECTED')}
         onCancel={() => { setRejectConfirm(false); setApproveComment('') }}
       />
+      <MeasureResultsPanel measureId={resultsMeasureId} onClose={() => setResultsMeasureId(null)} />
+      <SlideOver open={versionImportOpen} onClose={() => setVersionImportOpen(false)} title={`Import results: version ${version.versionNumber}`}>
+        {versionImportOpen && (
+          <ResultImport
+            run={(csv, dryRun) => api.importVersionResults(numericVersionId, csv, dryRun)}
+            showMeasureColumn
+            template={VERSION_CSV_TEMPLATE}
+            templateFileName={`results-version-${numericVersionId}.csv`}
+            onImported={(count) => notify(`Imported ${count} result${count === 1 ? '' : 's'}.`)}
+          />
+        )}
+      </SlideOver>
       {guard}
     </div>
   )
 }
 
 // ── Measure row ───────────────────────────────────────────────────────────────
-function MeasureRow({ measure, canEdit, busy, expanded, onToggle, onEdit, onArchive, raciDraft, onRaciChange, onRaciSave }: {
+function MeasureRow({ measure, canEdit, busy, expanded, onToggle, onEdit, onArchive, raciDraft, onRaciChange, onRaciSave, onResults }: {
   measure: Measure
   canEdit: boolean
   busy: boolean
@@ -966,6 +1012,8 @@ function MeasureRow({ measure, canEdit, busy, expanded, onToggle, onEdit, onArch
   raciDraft: RaciRowDraft[]
   onRaciChange: (draft: RaciRowDraft[]) => void
   onRaciSave: () => Promise<void>
+  /** Opens the measure's results; absent when the version cannot have results. */
+  onResults?: () => void
 }) {
   const [archiveOpen, setArchiveOpen] = useState(false)
   const [reason, setReason] = useState('')
@@ -1003,6 +1051,7 @@ function MeasureRow({ measure, canEdit, busy, expanded, onToggle, onEdit, onArch
           <div className="mt-1 flex flex-wrap gap-4 text-xs text-foreground">
             {measure.targetValue && <span>Target: <strong>{measure.targetValue}</strong>{measure.unitSymbol ? ` ${measure.unitSymbol}` : ''}</span>}
             {measure.thresholdValue && <span>Threshold: <strong>{measure.thresholdValue}</strong>{measure.unitSymbol ? ` ${measure.unitSymbol}` : ''}</span>}
+            {measure.higherIsBetter != null && <span>{directionChoice(measure.higherIsBetter) === '1' ? 'Higher is better' : 'Lower is better'}</span>}
             {measure.reportingPeriod && <span>Period: {measure.reportingPeriod}</span>}
             {measure.measurementSource && <span>Source: {measure.measurementSource}</span>}
           </div>
@@ -1011,6 +1060,11 @@ function MeasureRow({ measure, canEdit, busy, expanded, onToggle, onEdit, onArch
             <code className="mt-1 inline-block rounded bg-background px-2 py-0.5 font-mono text-xs text-foreground">{measure.formula}</code>
           )}
         </div>
+        {onResults && (
+          <Button variant="secondary" className="shrink-0 px-2.5 py-1.5 text-xs" onClick={onResults} aria-label={`Results for ${measure.measureName}`}>
+            Results
+          </Button>
+        )}
         {canEdit && (
           <div className="flex shrink-0 gap-2">
             <Button variant="secondary" className="px-2.5 py-1.5 text-xs" onClick={onEdit} aria-label={`Edit ${measure.measureName}`}>

@@ -271,8 +271,8 @@ export const agreementRoutes = (app: BaseApp) =>
         for (const sourceMeasure of sourceMeasures) {
           const oldMeasureId = Number(sourceMeasure.agreement_measure_id)
           const [measureInsert] = await conn.execute<ResultSetHeader>(
-            `INSERT INTO agreement_measure (agreement_version_id, measure_category_id, measure_name, measure_description, measurement_unit_id, target_value, threshold_value, formula, measurement_source, measurement_frequency_id, reporting_period, sort_order)
-             SELECT ?, measure_category_id, measure_name, measure_description, measurement_unit_id, target_value, threshold_value, formula, measurement_source, measurement_frequency_id, reporting_period, sort_order
+            `INSERT INTO agreement_measure (agreement_version_id, measure_category_id, measure_name, measure_description, measurement_unit_id, target_value, threshold_value, higher_is_better, formula, measurement_source, measurement_frequency_id, reporting_period, sort_order)
+             SELECT ?, measure_category_id, measure_name, measure_description, measurement_unit_id, target_value, threshold_value, higher_is_better, formula, measurement_source, measurement_frequency_id, reporting_period, sort_order
              FROM agreement_measure WHERE agreement_measure_id = ?`,
             [newVersionId, oldMeasureId],
           )

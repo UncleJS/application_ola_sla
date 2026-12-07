@@ -157,6 +157,7 @@ tags:
   - name: Master Data
   - name: Agreements
   - name: Measures
+  - name: Measure Results
   - name: Dashboard
   - name: Audit
 paths:
@@ -2186,6 +2187,202 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+  /measures/{measureId}/results:
+    get:
+      tags: [Measure Results]
+      summary: List a measure's recorded results (KPI actuals), newest period first
+      description: |
+        Also returns what judging the results uses: the measure's target,
+        threshold, direction and unit, its version status, and `canRecord`
+        (whether results can be recorded at all; permissions are still checked
+        on write).
+      parameters:
+        - $ref: '#/components/parameters/MeasureId'
+        - name: includeArchived
+          in: query
+          required: false
+          schema: { type: string, enum: ['true', 'false'], default: 'false' }
+      responses:
+        '200':
+          description: The measure and its results
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeasureResults'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    post:
+      tags: [Measure Results]
+      summary: Record a result for a period
+      description: |
+        Only on measures of APPROVED, ACTIVE, SUPERSEDED or RETIRED versions
+        (otherwise `409`); the measure and agreement must not be archived.
+        Requires admin or membership of the agreement's owning team. The status
+        (MET, AT_RISK, BREACHED or NO_TARGET) is computed from the measure's
+        target, threshold and direction and stored. Periods are inclusive
+        `yyyy-MM-dd` dates; the start must not be in the future (UTC). A period
+        that overlaps an active result on the same measure, or on a measure
+        with the same name on another version of the agreement, is `409`. Results
+        cannot be edited: archive a wrong one and record it again.
+      parameters:
+        - $ref: '#/components/parameters/MeasureId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MeasureResultCreateRequest'
+      responses:
+        '201':
+          description: Recorded; returns the new id and the measure's active results
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/MeasureResults'
+                  - type: object
+                    required: [agreementMeasureResultId]
+                    properties:
+                      agreementMeasureResultId: { type: integer }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /measures/{measureId}/results/{resultId}/archive:
+    post:
+      tags: [Measure Results]
+      summary: Archive a result
+      description: Archiving an already archived result is `409`. Returns the measure's results, archived ones included.
+      parameters:
+        - $ref: '#/components/parameters/MeasureId'
+        - $ref: '#/components/parameters/ResultId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArchiveRequest'
+      responses:
+        '200':
+          description: Archived
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeasureResults'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /measures/{measureId}/results/{resultId}/restore:
+    post:
+      tags: [Measure Results]
+      summary: Restore an archived result
+      description: '`409` when the result is not archived or an active result now overlaps its period.'
+      parameters:
+        - $ref: '#/components/parameters/MeasureId'
+        - $ref: '#/components/parameters/ResultId'
+      responses:
+        '200':
+          description: Restored
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeasureResults'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /measures/{measureId}/results/import:
+    post:
+      tags: [Measure Results]
+      summary: Import a measure's results from CSV
+      description: |
+        CSV header with the columns `period_start`, `period_end`, `actual_value`
+        and optionally `notes`, in any order (case, spaces and dashes in names are
+        ignored). Every row is checked (same rules as recording one result, plus
+        overlaps with other rows in the file). With `dryRun: true` nothing is
+        written and the report is returned with `200`. Otherwise the rows are
+        written only if all are valid; if any row has a problem nothing is
+        written and the response is `422`. A file that cannot be read (bad
+        header, unclosed quote, no rows, more than 2000 rows) is `422`.
+      parameters:
+        - $ref: '#/components/parameters/MeasureId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResultImportRequest'
+      responses:
+        '200':
+          description: Checked (dry run) or imported
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultImportReport'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /agreement-versions/{agreementVersionId}/results/import:
+    post:
+      tags: [Measure Results]
+      summary: Import results for several measures of a version from CSV
+      description: |
+        Like `POST /measures/{measureId}/results/import`, with an extra
+        `measure_name` column naming an active measure of the version (case and
+        surrounding spaces ignored).
+      parameters:
+        - $ref: '#/components/parameters/AgreementVersionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResultImportRequest'
+      responses:
+        '200':
+          description: Checked (dry run) or imported
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultImportReport'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /dashboard/reviews:
     get:
       tags: [Dashboard]
@@ -2219,6 +2416,34 @@ paths:
                   recentAgreements: { type: array, maxItems: 8, items: { type: object } }
         '401':
           $ref: '#/components/responses/Unauthorized'
+  /dashboard/compliance:
+    get:
+      tags: [Dashboard]
+      summary: SLA compliance from recorded results
+      description: |
+        Active results on non-archived measures and agreements whose period ends
+        in the last `months` calendar months (UTC, the current month included).
+        Compliance % = (MET + AT_RISK) / (MET + AT_RISK + BREACHED), one decimal;
+        NO_TARGET results are counted but not assessed. `compliancePct` is null
+        when nothing was assessed. Agreements and teams are sorted worst first.
+        `breaches` lists the 50 most recent BREACHED results.
+      parameters:
+        - name: months
+          in: query
+          required: false
+          schema: { type: string, pattern: '^[0-9]{1,3}$', default: '12' }
+          description: 1-36
+      responses:
+        '200':
+          description: Compliance summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ComplianceDashboard'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /audit:
     get:
       tags: [Audit]
@@ -2309,6 +2534,11 @@ components:
       schema: { type: integer, minimum: 1 }
     MeasureId:
       name: measureId
+      in: path
+      required: true
+      schema: { type: integer, minimum: 1 }
+    ResultId:
+      name: resultId
       in: path
       required: true
       schema: { type: integer, minimum: 1 }
@@ -2526,6 +2756,12 @@ components:
           oneOf:
             - $ref: '#/components/schemas/Decimal'
             - { type: 'null' }
+        higherIsBetter:
+          type: [boolean, 'null']
+          description: >-
+            Which way is better when judging results. `null` (default) infers it:
+            a threshold below the target means higher is better, above it lower is
+            better, and with no threshold higher is better.
         formula: { type: [string, 'null'], maxLength: 65535, description: "Markdown formula/calculation method" }
         measurementSource: { type: [string, 'null'], maxLength: 65535 }
         measurementFrequencyId: { type: [integer, 'null'], minimum: 1 }
@@ -2828,3 +3064,171 @@ components:
         comment:
           type: [string, 'null']
           maxLength: 65535
+    ResultStatus:
+      type: string
+      enum: [MET, AT_RISK, BREACHED, NO_TARGET]
+      description: >-
+        MET: the target is reached. AT_RISK: the target is missed but the
+        threshold (on the worse side of the target) is reached. BREACHED:
+        otherwise. NO_TARGET: the measure has no target.
+    MeasureResultCreateRequest:
+      type: object
+      required: [periodStart, periodEnd, actualValue]
+      properties:
+        periodStart: { $ref: '#/components/schemas/IsoDate' }
+        periodEnd: { $ref: '#/components/schemas/IsoDate' }
+        actualValue: { $ref: '#/components/schemas/Decimal' }
+        notes: { type: [string, 'null'], maxLength: 1000 }
+    MeasureResult:
+      type: object
+      required: [agreementMeasureResultId, agreementMeasureId, periodStart, periodEnd, actualValue, statusCode, recordedByUserId, createdAt]
+      properties:
+        agreementMeasureResultId: { type: integer }
+        agreementMeasureId: { type: integer }
+        periodStart: { type: string, format: date }
+        periodEnd: { type: string, format: date }
+        actualValue: { type: string }
+        statusCode: { $ref: '#/components/schemas/ResultStatus' }
+        notes: { type: [string, 'null'] }
+        recordedByUserId: { type: integer }
+        recordedByName: { type: [string, 'null'] }
+        createdAt: { type: string, format: date-time }
+        archivedAt: { type: [string, 'null'], format: date-time }
+        archivedReason: { type: [string, 'null'] }
+    MeasureResults:
+      type: object
+      required: [measure, items]
+      properties:
+        measure:
+          type: object
+          required: [agreementMeasureId, agreementVersionId, agreementId, measureName, versionNumber, versionStatusCode, effectiveHigherIsBetter, canRecord]
+          properties:
+            agreementMeasureId: { type: integer }
+            agreementVersionId: { type: integer }
+            agreementId: { type: integer }
+            measureName: { type: string }
+            targetValue: { type: [string, 'null'] }
+            thresholdValue: { type: [string, 'null'] }
+            higherIsBetter: { type: [integer, 'null'], enum: [0, 1, null] }
+            effectiveHigherIsBetter: { type: boolean }
+            versionNumber: { type: integer }
+            versionStatusCode: { type: string }
+            unitSymbol: { type: [string, 'null'] }
+            unitName: { type: [string, 'null'] }
+            archivedAt: { type: [string, 'null'], format: date-time }
+            canRecord: { type: boolean }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/MeasureResult' }
+    ResultImportRequest:
+      type: object
+      required: [csv]
+      properties:
+        csv: { type: string, maxLength: 1000000, description: 'CSV text with a header row; at most 2000 data rows' }
+        dryRun: { type: boolean, default: false, description: Check and return the report without writing anything }
+    ResultImportReport:
+      type: object
+      required: [dryRun, imported, rows, valid, problemCount]
+      properties:
+        dryRun: { type: boolean }
+        imported: { type: integer, description: Rows written (0 on a dry run) }
+        valid: { type: boolean, description: True when no row has a problem }
+        problemCount: { type: integer, description: Number of rows with problems }
+        rows:
+          type: array
+          items:
+            type: object
+            required: [line, problems]
+            properties:
+              line: { type: integer, description: Line number in the file (the header is line 1) }
+              measureName: { type: [string, 'null'] }
+              agreementMeasureId: { type: [integer, 'null'] }
+              periodStart: { type: [string, 'null'] }
+              periodEnd: { type: [string, 'null'] }
+              actualValue: { type: [string, 'null'] }
+              notes: { type: [string, 'null'] }
+              statusCode:
+                oneOf:
+                  - $ref: '#/components/schemas/ResultStatus'
+                  - { type: 'null' }
+              problems: { type: array, items: { type: string } }
+    ComplianceCounts:
+      type: object
+      required: [met, atRisk, breached, noTarget, assessed, compliancePct]
+      properties:
+        met: { type: integer }
+        atRisk: { type: integer }
+        breached: { type: integer }
+        noTarget: { type: integer }
+        assessed: { type: integer, description: MET + AT_RISK + BREACHED }
+        compliancePct: { type: [number, 'null'] }
+    ComplianceDashboard:
+      type: object
+      required: [from, overall, months, agreements, teams, breaches]
+      properties:
+        from: { type: string, format: date, description: First day of the oldest month }
+        overall: { $ref: '#/components/schemas/ComplianceCounts' }
+        months:
+          type: array
+          description: Oldest first, one entry per month (yyyy-MM)
+          items:
+            allOf:
+              - $ref: '#/components/schemas/ComplianceCounts'
+              - type: object
+                required: [month]
+                properties:
+                  month: { type: string, pattern: '^\d{4}-\d{2}$' }
+        agreements:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/ComplianceCounts'
+              - type: object
+                required: [agreementId, agreementCode, agreementTitle, trend]
+                properties:
+                  agreementId: { type: integer }
+                  agreementCode: { type: string }
+                  agreementTitle: { type: string }
+                  owningTeamName: { type: [string, 'null'] }
+                  trend:
+                    type: array
+                    description: Per month, same months as `months`
+                    items:
+                      allOf:
+                        - $ref: '#/components/schemas/ComplianceCounts'
+                        - type: object
+                          required: [month]
+                          properties:
+                            month: { type: string }
+        teams:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/ComplianceCounts'
+              - type: object
+                required: [owningTeamId, owningTeamName]
+                properties:
+                  owningTeamId: { type: [integer, 'null'] }
+                  owningTeamName: { type: [string, 'null'] }
+        breaches:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            required: [agreementMeasureResultId, agreementMeasureId, measureName, agreementId, agreementCode, agreementVersionId, versionNumber, periodStart, periodEnd, actualValue]
+            properties:
+              agreementMeasureResultId: { type: integer }
+              agreementMeasureId: { type: integer }
+              measureName: { type: string }
+              agreementId: { type: integer }
+              agreementCode: { type: string }
+              agreementTitle: { type: string }
+              agreementVersionId: { type: integer }
+              versionNumber: { type: integer }
+              owningTeamName: { type: [string, 'null'] }
+              periodStart: { type: string, format: date }
+              periodEnd: { type: string, format: date }
+              actualValue: { type: string }
+              targetValue: { type: [string, 'null'] }
+              thresholdValue: { type: [string, 'null'] }
+              unitSymbol: { type: [string, 'null'] }
