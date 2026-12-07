@@ -1695,8 +1695,8 @@ paths:
       summary: Replace the version's parties (signatories and named parties)
       description: >-
         Replaces the whole list, like the RACI endpoint; an empty array clears it.
-        Allowed while the version is DRAFT, UNDER_REVIEW or REJECTED, for admins and
-        the owning team (`409` for other statuses or an archived agreement). Editing
+        Allowed while the version is DRAFT, UNDER_REVIEW or REJECTED, for admins, the
+        owning team, or the creator when there is no owning team (`409` for other statuses or an archived agreement). Editing
         an UNDER_REVIEW version resets its approvals, as other content edits do.
         Unknown client, team or supplier ids return `422`. A new version copies the
         parties of the version it is based on. Returns the agreement detail.

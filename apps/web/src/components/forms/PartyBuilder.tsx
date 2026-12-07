@@ -3,7 +3,7 @@
 import { X } from 'lucide-react'
 import { useApp } from '../../context/useApp'
 import type { PartyRowDraft, PartyType } from '../../lib/parties'
-import { PARTY_STAKEHOLDER, PARTY_TYPE_LABELS, ROLE_LABEL_MAX, newPartyRow } from '../../lib/parties'
+import { PARTY_STAKEHOLDER, PARTY_TYPE_LABELS, newPartyRow } from '../../lib/parties'
 import { Button } from '../ui/Button'
 import { Input } from '../ui/Input'
 import { Select } from '../ui/Select'
@@ -21,6 +21,8 @@ interface PartyBuilderProps {
 /** Named parties and signatories of a version: client, supplier or team, each with a role. */
 export function PartyBuilder({ draft, onChange, onSave, busy, canEdit = true, dirty = false }: PartyBuilderProps) {
   const { entityOptions } = useApp()
+  // Locked while a save runs: the saved list replaces the draft when it returns.
+  const locked = !canEdit || busy
 
   function updateRow(idx: number, patch: Partial<PartyRowDraft>) {
     const next = [...draft]
@@ -42,7 +44,7 @@ export function PartyBuilder({ draft, onChange, onSave, busy, canEdit = true, di
               className="w-28 text-xs"
               value={row.partyType}
               aria-label={`Party ${idx + 1} type`}
-              disabled={!canEdit}
+              disabled={locked}
               onChange={(e) => updateRow(idx, { partyType: e.target.value as PartyType })}
             >
               {(Object.keys(PARTY_TYPE_LABELS) as PartyType[]).map((type) => (
@@ -54,22 +56,35 @@ export function PartyBuilder({ draft, onChange, onSave, busy, canEdit = true, di
               className="min-w-[140px] flex-1 text-xs"
               value={row.entityId}
               aria-label={`Party ${idx + 1} ${PARTY_TYPE_LABELS[row.partyType].toLowerCase()}`}
-              disabled={!canEdit}
+              disabled={locked}
               onChange={(e) => updateRow(idx, { entityId: e.target.value })}
             >
               <option value="">Select…</option>
-              {entityOptions(PARTY_STAKEHOLDER[row.partyType]).map((opt) => (
-                <option key={opt.id} value={opt.id}>{opt.label}</option>
-              ))}
+              {(() => {
+                const options = entityOptions(PARTY_STAKEHOLDER[row.partyType])
+                // An archived client/supplier/team is not in the master data list: keep it visible.
+                const missing = row.entityId && !options.some((opt) => opt.id === row.entityId)
+                return (
+                  <>
+                    {missing && (
+                      <option value={row.entityId} disabled>
+                        {PARTY_STAKEHOLDER[row.partyType]}#{row.entityId} (archived)
+                      </option>
+                    )}
+                    {options.map((opt) => (
+                      <option key={opt.id} value={opt.id}>{opt.label}</option>
+                    ))}
+                  </>
+                )
+              })()}
             </Select>
 
             <Input
               className="min-w-[120px] flex-1 text-xs"
               value={row.roleLabel}
-              maxLength={ROLE_LABEL_MAX}
               placeholder="Role, e.g. Customer"
               aria-label={`Party ${idx + 1} role`}
-              disabled={!canEdit}
+              disabled={locked}
               onChange={(e) => updateRow(idx, { roleLabel: e.target.value })}
             />
 
@@ -78,7 +93,7 @@ export function PartyBuilder({ draft, onChange, onSave, busy, canEdit = true, di
               value={row.notes}
               placeholder="Notes (optional)"
               aria-label={`Party ${idx + 1} notes (optional)`}
-              disabled={!canEdit}
+              disabled={locked}
               onChange={(e) => updateRow(idx, { notes: e.target.value })}
             />
 
@@ -86,6 +101,7 @@ export function PartyBuilder({ draft, onChange, onSave, busy, canEdit = true, di
               <button
                 type="button"
                 className="shrink-0 rounded-md border border-danger bg-danger/10 p-1.5 text-foreground hover:bg-danger/20"
+                disabled={busy}
                 onClick={() => onChange(draft.filter((_, i) => i !== idx))}
                 aria-label={`Remove party ${idx + 1}`}
               >
@@ -101,6 +117,7 @@ export function PartyBuilder({ draft, onChange, onSave, busy, canEdit = true, di
           <button
             type="button"
             className="rounded-md border border-border bg-background-elevated px-3 py-1.5 text-xs text-foreground hover:bg-muted"
+            disabled={busy}
             onClick={() => onChange([...draft, newPartyRow()])}
           >
             + Add party
