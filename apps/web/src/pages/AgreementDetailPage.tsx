@@ -191,7 +191,17 @@ export function AgreementDetailPage() {
 
       {/* Versions */}
       <div className="space-y-3">
-        <h2 className="text-lg font-semibold text-foreground">Versions ({versions.length})</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-lg font-semibold text-foreground">Versions ({versions.length})</h2>
+          {versions.length >= 2 && (
+            <Link
+              to={`/agreements/${agmt.agreementId}/compare`}
+              className="rounded-md border border-border bg-background-elevated px-3 py-1.5 text-sm text-foreground hover:bg-muted"
+            >
+              Compare versions
+            </Link>
+          )}
+        </div>
         {versions.map((version) => (
           <VersionRow
             key={version.agreementVersionId}

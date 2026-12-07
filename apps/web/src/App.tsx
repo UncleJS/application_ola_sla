@@ -11,6 +11,7 @@ const AgreementsPage = lazy(() => import('./pages/AgreementsPage').then((m) => (
 const AgreementCreatePage = lazy(() => import('./pages/AgreementCreatePage').then((m) => ({ default: m.AgreementCreatePage })))
 const AgreementDetailPage = lazy(() => import('./pages/AgreementDetailPage').then((m) => ({ default: m.AgreementDetailPage })))
 const VersionEditorPage = lazy(() => import('./pages/VersionEditorPage').then((m) => ({ default: m.VersionEditorPage })))
+const VersionComparePage = lazy(() => import('./pages/VersionComparePage').then((m) => ({ default: m.VersionComparePage })))
 const MasterPage = lazy(() => import('./pages/MasterPage').then((m) => ({ default: m.MasterPage })))
 const AuditPage = lazy(() => import('./pages/AuditPage').then((m) => ({ default: m.AuditPage })))
 
@@ -44,6 +45,7 @@ export function App() {
           <Route path="/agreements/new" element={<AgreementCreatePage />} />
           <Route path="/agreements/:id" element={<AgreementDetailPage />} />
           <Route path="/agreements/:id/versions/:versionId/edit" element={<VersionEditorPage />} />
+          <Route path="/agreements/:id/compare" element={<VersionComparePage />} />
           <Route path="/master/:entity" element={<MasterRoute />} />
           <Route path="/audit" element={<AuditPage />} />
         </Route>
