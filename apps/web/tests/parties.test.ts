@@ -25,3 +25,10 @@ describe('parties drafts', () => {
     expect(partyDraftProblem([row(), row({ partyType: 'TEAM' })])).toBeNull()
   })
 })
+
+describe('role length', () => {
+  test('counts characters (code points), like the API', () => {
+    expect(partyDraftProblem([row({ roleLabel: '😀'.repeat(100) })])).toBeNull()
+    expect(partyDraftProblem([row({ roleLabel: '😀'.repeat(101) })])).toContain('at most 100')
+  })
+})

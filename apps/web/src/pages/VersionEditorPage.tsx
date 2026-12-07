@@ -239,7 +239,11 @@ export function VersionEditorPage() {
       || JSON.stringify([...serviceIds].sort()) !== JSON.stringify([...savedVersion.serviceIds].sort())
   }, [versionForm, serviceIds, savedVersion])
   const raciDirty = useMemo(() => JSON.stringify(versionRaci) !== JSON.stringify(savedRaci), [versionRaci, savedRaci])
-  const partiesDirty = useMemo(() => JSON.stringify(parties) !== JSON.stringify(savedParties), [parties, savedParties])
+  // Compare what would be sent, not row keys: removing and re-adding the same party is not a change.
+  const partiesDirty = useMemo(
+    () => JSON.stringify(parties.map(draftToParty)) !== JSON.stringify(savedParties.map(draftToParty)),
+    [parties, savedParties],
+  )
   const measureDirty = useMemo(() => JSON.stringify(measureForm) !== JSON.stringify(measureBaseline), [measureForm, measureBaseline])
   const dirtyMeasureRaciIds = useMemo(
     () => measures
@@ -331,6 +335,11 @@ export function VersionEditorPage() {
     if (!hasAccountableTeam || raciDirty) {
       setSubmitConfirm(false)
       notify('Add at least one Accountable (A) team row to the RACI and save it before submitting for review.', 'error')
+      return
+    }
+    if (partiesDirty) {
+      setSubmitConfirm(false)
+      notify('Save the parties before submitting for review.', 'error')
       return
     }
     if (selectedApproverIds.length === 0) {

@@ -56,7 +56,8 @@ export function partyDraftProblem(rows: readonly PartyRowDraft[]): string | null
     if (!row.entityId) return `Party ${n}: choose a ${PARTY_TYPE_LABELS[row.partyType].toLowerCase()}.`
     const label = row.roleLabel.trim()
     if (!label) return `Party ${n}: enter a role (for example Customer or Service provider).`
-    if (label.length > ROLE_LABEL_MAX) return `Party ${n}: the role may be at most ${ROLE_LABEL_MAX} characters.`
+    // Characters as the API counts them (code points), not UTF-16 units.
+    if ([...label].length > ROLE_LABEL_MAX) return `Party ${n}: the role may be at most ${ROLE_LABEL_MAX} characters.`
     const key = `${row.partyType}:${row.entityId}|${label.toLowerCase()}`
     if (seen.has(key)) return `Party ${n}: the same party is already listed with this role.`
     seen.add(key)
