@@ -232,6 +232,45 @@ paths:
                   user: { $ref: '#/components/schemas/AuthUser' }
         '401':
           $ref: '#/components/responses/Unauthorized'
+  /auth/change-password:
+    post:
+      tags: [Auth]
+      summary: Change your own password (logs out your other sessions)
+      description: |
+        Requires the current password. A wrong current password returns `422`
+        (not `401`, so the caller stays signed in) and counts against the same
+        per-IP and per-account budget as login; past it the endpoint returns `429`.
+        The new password must differ from the current one and meet the password
+        policy (at least 12 characters, with a letter and a digit).
+
+        On success `token_version` is incremented, which revokes every token issued
+        so far, and a fresh token for this session is returned. `409` when the
+        password or session changed concurrently.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangePasswordRequest'
+      responses:
+        '200':
+          description: Password changed; use the returned token from now on
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, token]
+                properties:
+                  ok: { type: boolean, const: true }
+                  token: { type: string }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /bootstrap:
     get:
       tags: [Bootstrap]
@@ -2101,6 +2140,19 @@ components:
         `Content-Type: application/json`.
       properties:
         reason: { type: [string, 'null'], maxLength: 255 }
+    ChangePasswordRequest:
+      type: object
+      required: [currentPassword, newPassword]
+      properties:
+        currentPassword: { type: string, minLength: 1, maxLength: 1024 }
+        newPassword:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          description: >-
+            At least 12 characters with at least one letter and one digit, and different from
+            currentPassword. Checked before the current password, so a weak new password returns
+            `422` without counting as a failed attempt.
     AgreementArchiveRequest:
       type: object
       required: [reason]

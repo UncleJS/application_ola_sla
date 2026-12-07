@@ -52,10 +52,46 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setSessionEndReason(reason ?? null)
   }, [])
 
+  // Another tab may already hold a newer token (e.g. after a password change there):
+  // adopt it instead of wiping the shared storage. Only a token that is still the stored one ends the session.
+  const handleUnauthorized = useCallback((reason: string, rejectedToken: string) => {
+    const stored = readStoredToken()
+    if (stored && stored !== rejectedToken) {
+      setToken(stored)
+      setUser(readStoredUser())
+      return
+    }
+    logout(reason)
+  }, [logout])
+
+  const tokenRef = useRef(token)
+  useEffect(() => { tokenRef.current = token }, [token])
+
   const api = useMemo(
-    () => new ApiClient({ baseUrl: API_URL, token, onUnauthorized: (reason) => logout(reason) }),
-    [token, logout],
+    () => new ApiClient({ baseUrl: API_URL, token, onUnauthorized: handleUnauthorized }),
+    [token, handleUnauthorized],
   )
+
+  // Keep tabs in step: a login, token refresh or logout in another tab applies here too.
+  useEffect(() => {
+    function onStorage(event: StorageEvent) {
+      if (event.key !== null && event.key !== 'agreement-token' && event.key !== 'agreement-user') return
+      const stored = readStoredToken()
+      if (!stored) {
+        if (tokenRef.current) {
+          setToken(null)
+          setUser(null)
+          setBootstrap(null)
+          setSessionEndReason('You were signed out in another tab.')
+        }
+        return
+      }
+      setToken(stored)
+      setUser(readStoredUser())
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
 
   const bootstrapAbort = useRef<AbortController | null>(null)
 
