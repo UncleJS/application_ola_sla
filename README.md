@@ -292,7 +292,7 @@ The API is defined spec-first in `apps/api/openapi.yaml` and always served at `/
 | **Auth** | User login and JWT token issuance (tokens expire per `JWT_EXPIRES_IN`) |
 | **Bootstrap** | Health check, lookup + master data payload |
 | **Master Data** | Clients, business units, teams, suppliers, services, users, measure lookups — create / update / **archive** / **restore** (mutations are admin-only) |
-| **Agreements** | SLA/OLA document CRUD, versioning, approval workflows |
+| **Agreements** | SLA/OLA document CRUD, versioning, approval workflows, **archive** / **restore** (admins, the owning team, or the creator when there is no owning team; a reason is required) |
 | **Measures** | KPI definitions and metric tracking (measure names are unique per version) |
 | **Dashboard** | Aggregated summary views |
 | **Audit** | Immutable change history across all entities (paginated via `limit`/`offset`) |
@@ -300,6 +300,7 @@ The API is defined spec-first in `apps/api/openapi.yaml` and always served at `/
 ### Data Conventions
 
 - **Archive-only lifecycle** — nothing is hard-deleted. "Delete" sets `archived_at_UTC`; `POST /master/<entity>/{id}/restore` sets it back to `NULL`. Restore returns `409` when an active record already holds the same unique code/name. `GET /master/archived` lists archived records per entity.
+- **Archived agreements** — `POST /agreements/{id}/archive` (with a `reason`) hides an agreement from the agreement list, the dashboard and pending approvals, and makes it and its versions read-only (`409` on any change). Version statuses are kept. `POST /agreements/{id}/restore` brings it back, or returns `409` if an active agreement now uses the same code. `GET /agreements?includeArchived=true` lists archived agreements too; the web list has a **Show archived** toggle.
 - **UTC datetime columns** — every datetime column name ends in `_UTC` (`created_at_UTC`, `updated_at_UTC`, `archived_at_UTC`, `approval_date_UTC`, …). The database session runs in UTC. Date-only values are `yyyy-MM-dd`; datetimes are transported as ISO 8601 UTC (`...Z`); the UI renders them in the viewer's local time as `yyyy-MM-dd HH:mm:ss`.
 - **Uniqueness among active records** — unique constraints apply only to non-archived rows (via `*_active` generated columns), so an archived record never blocks creating a replacement.
 - **Schema migration** — `packages/db/src/migration.ts` is an idempotent statement list run once at API startup (or via `bun run db:init`). Legacy-evolution steps are guarded by column-existence probes, so re-runs are true no-ops.

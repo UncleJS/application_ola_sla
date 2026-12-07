@@ -75,6 +75,9 @@ export type CurrentAgreementRow = {
   status_code?: string | null
   effective_from?: string | null
   review_due_date?: string | null
+  /** Only present with includeArchived=true (null for active agreements). */
+  archived_at_UTC?: string | null
+  archived_reason?: string | null
 }
 
 export type DueReviewRow = {
@@ -184,6 +187,7 @@ export type Agreement = {
   currentVersionId?: Id | null
   createdByUserId?: Id | null
   archivedAt?: string | null
+  archivedReason?: string | null
 }
 
 export type AuditEntry = {

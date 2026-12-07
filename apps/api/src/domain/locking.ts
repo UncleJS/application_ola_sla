@@ -71,6 +71,14 @@ export function assertCanMutateAgreement(authUser: AuthUser, agreementRow: Locke
   if (agreementRow.archivedAt) {
     throw new HttpError(409, 'Archived agreements are read-only.')
   }
+  assertAgreementPermission(authUser, agreementRow)
+}
+
+/**
+ * The ownership half of assertCanMutateAgreement, without the archived check:
+ * archive and restore act on the archived flag itself, so they need only this.
+ */
+export function assertAgreementPermission(authUser: AuthUser, agreementRow: LockedAgreement) {
   if (authUser.isAdmin) return
   const allowed = agreementRow.owningTeamId != null
     ? authUser.internalTeamId != null && authUser.internalTeamId === agreementRow.owningTeamId

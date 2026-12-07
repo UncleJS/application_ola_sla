@@ -498,7 +498,7 @@ export function VersionEditorPage() {
   const underReview = version.statusCode === 'UNDER_REVIEW'
   const canSubmit = canEdit
   // Only an assigned approver with an open (pending, non-voided) approval may decide.
-  const canDecide = underReview && currentUserId != null && (version.approvals ?? []).some(
+  const canDecide = underReview && !agreement?.archivedAt && currentUserId != null && (version.approvals ?? []).some(
     (a) => a.approverUserId === currentUserId && a.statusCode === 'PENDING' && !a.voidedAt,
   )
   // The server refuses self-approval (422) and archived approvers.
@@ -545,7 +545,9 @@ export function VersionEditorPage() {
         </span>
         {!canEdit && (
           <p className="rounded-md border border-warning bg-warning/10 px-2 py-1 text-xs text-foreground">
-            This version is read-only in status {version.statusCode}.
+            {agreement?.archivedAt
+              ? 'This agreement is archived, so the version is read-only. Restore the agreement to change it.'
+              : `This version is read-only in status ${version.statusCode}.`}
           </p>
         )}
         {canEdit && underReview && (

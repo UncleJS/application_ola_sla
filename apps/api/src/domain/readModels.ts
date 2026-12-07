@@ -149,6 +149,7 @@ export async function getAgreementDetail(agreementId: number) {
       currentVersionId: agreement.currentVersionId,
       createdByUserId: agreement.createdByUserId,
       archivedAt: agreement.archivedAt,
+      archivedReason: agreement.archivedReason,
       agreementTypeCode: agreementType.typeCode,
     })
     .from(agreement)

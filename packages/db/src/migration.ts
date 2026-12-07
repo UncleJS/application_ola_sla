@@ -809,6 +809,33 @@ export const migrationStatements: MigrationStep[] = [
     LEFT JOIN agreement_version av ON av.agreement_version_id = a.current_version_id
     LEFT JOIN agreement_status st ON st.agreement_status_id = av.agreement_status_id
     WHERE a.archived_at_UTC IS NULL`,
+  // Same rows as vw_current_agreements, archived ones included, plus the
+  // archive columns (GET /agreements?includeArchived=true).
+  `CREATE OR REPLACE VIEW vw_all_agreements AS
+    SELECT
+      a.agreement_id,
+      a.agreement_code,
+      a.agreement_title,
+      at.type_code AS agreement_type_code,
+      cl.client_name AS client_name,
+      it.team_name AS owning_team_name,
+      av.agreement_version_id,
+      av.version_number,
+      av.version_title,
+      st.status_code AS status_code,
+      av.effective_from_UTC AS effective_from,
+      av.review_due_date_UTC AS review_due_date,
+      av.approval_date_UTC,
+      av.created_at_UTC,
+      av.updated_at_UTC,
+      a.archived_at_UTC,
+      a.archived_reason
+    FROM agreement a
+    INNER JOIN agreement_type at ON at.agreement_type_id = a.agreement_type_id
+    LEFT JOIN client cl ON cl.client_id = a.client_id
+    LEFT JOIN internal_team it ON it.internal_team_id = a.owning_team_id
+    LEFT JOIN agreement_version av ON av.agreement_version_id = a.current_version_id
+    LEFT JOIN agreement_status st ON st.agreement_status_id = av.agreement_status_id`,
   `CREATE OR REPLACE VIEW vw_due_reviews AS
     SELECT
       a.agreement_id,

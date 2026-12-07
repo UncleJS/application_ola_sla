@@ -20,16 +20,17 @@ export function AgreementsPage() {
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
   const [typeFilter, setTypeFilter] = useState('')
+  const [showArchived, setShowArchived] = useState(false)
 
   useEffect(() => {
     const controller = new AbortController()
     setLoading(true)
-    api.listAgreements(controller.signal)
+    api.listAgreements(controller.signal, showArchived)
       .then((res) => setAgreements(res.items ?? []))
       .catch((e) => { if (!isAbortError(e)) setError(e.message) })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
-  }, [api, setError])
+  }, [api, setError, showArchived])
 
   const filtered = agreements.filter((a) => {
     const q = search.toLowerCase()
@@ -89,6 +90,16 @@ export function AgreementsPage() {
             {types.map((t) => <option key={t} value={t}>{t}</option>)}
           </select>
         </div>
+        <label htmlFor="agreements-show-archived" className="flex items-center gap-2 py-2 text-sm text-foreground">
+          <input
+            id="agreements-show-archived"
+            type="checkbox"
+            className="h-4 w-4 accent-primary"
+            checked={showArchived}
+            onChange={(e) => setShowArchived(e.target.checked)}
+          />
+          Show archived
+        </label>
       </search>
 
       <div className="overflow-hidden rounded-xl border border-border bg-background-panel">
@@ -127,7 +138,12 @@ export function AgreementsPage() {
                     <td className="px-4 py-3 text-foreground">{item.agreement_title}</td>
                     <td className="px-4 py-3 text-foreground">{item.agreement_type_code}</td>
                     <td className="px-4 py-3 text-foreground">{item.client_name ?? '—'}</td>
-                    <td className="px-4 py-3"><StatusBadge status={item.status_code} /></td>
+                    <td className="px-4 py-3">
+                      <span className="inline-flex flex-wrap gap-1">
+                        <StatusBadge status={item.status_code} />
+                        {item.archived_at_UTC && <StatusBadge status="ARCHIVED" />}
+                      </span>
+                    </td>
                     <td className="px-4 py-3 font-mono text-foreground">{formatDateOnly(item.effective_from)}</td>
                     <td className="px-4 py-3 font-mono text-foreground">{formatDateOnly(item.review_due_date)}</td>
                     <td className="px-4 py-3 text-foreground">{item.owning_team_name ?? '—'}</td>

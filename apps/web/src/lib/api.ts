@@ -82,8 +82,20 @@ export class ApiClient {
     return this.request<AgreementDetail>(`/agreements/${agreementId}`, { signal })
   }
 
-  listAgreements(signal?: AbortSignal) {
-    return this.request<ListResponse<CurrentAgreementRow>>('/agreements', { signal })
+  listAgreements(signal?: AbortSignal, includeArchived = false) {
+    const query = includeArchived ? '?includeArchived=true' : ''
+    return this.request<ListResponse<CurrentAgreementRow>>(`/agreements${query}`, { signal })
+  }
+
+  archiveAgreement(agreementId: number, reason: string) {
+    return this.request<AgreementDetail>(`/agreements/${agreementId}/archive`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    })
+  }
+
+  restoreAgreement(agreementId: number) {
+    return this.request<AgreementDetail>(`/agreements/${agreementId}/restore`, { method: 'POST' })
   }
 
   getNextAgreementCode(type: 'SLA' | 'OLA', signal?: AbortSignal) {

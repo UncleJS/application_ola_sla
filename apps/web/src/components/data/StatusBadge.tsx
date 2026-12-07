@@ -14,6 +14,7 @@ const STATUS_STYLES: Record<string, string> = {
   SUPERSEDED: 'bg-muted border-border border-dashed',
   RETIRED: 'bg-muted border-border',
   PENDING: 'bg-warning/15 border-warning',
+  ARCHIVED: 'bg-muted border-danger border-dashed',
 }
 
 interface StatusBadgeProps {
