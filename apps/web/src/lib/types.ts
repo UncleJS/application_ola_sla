@@ -404,3 +404,27 @@ export type ComplianceDashboard = {
   teams: (ComplianceCounts & { owningTeamId: Id | null; owningTeamName: string | null })[]
   breaches: ComplianceBreach[]
 }
+
+/** An uploaded file attached to an agreement version. */
+export type Attachment = {
+  agreementAttachmentId: Id
+  agreementVersionId: Id
+  fileName: string
+  mimeType: string | null
+  sizeBytes: number | null
+  sha256: string | null
+  uploadedByUserId: Id
+  uploadedByName: string | null
+  uploadedAt: string
+  archivedAt: string | null
+  archivedReason: string | null
+}
+
+/** GET /agreement-versions/{id}/attachments. */
+export type AttachmentList = {
+  agreementVersionId: Id
+  canUpload: boolean
+  maxSizeBytes: number
+  allowedExtensions: string[]
+  items: Attachment[]
+}

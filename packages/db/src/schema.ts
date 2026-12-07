@@ -258,9 +258,15 @@ export const agreementAttachment = mysqlTable('agreement_attachment', {
   agreementVersionId: int('agreement_version_id').notNull(),
   fileName: varchar('file_name', { length: 255 }).notNull(),
   filePath: varchar('file_path', { length: 1000 }).notNull(),
+  /** The type sniffed from the file's bytes (never the client's claim). */
   mimeType: varchar('mime_type', { length: 255 }),
+  sizeBytes: bigint('size_bytes', { mode: 'number', unsigned: true }),
+  /** Hex SHA-256 of the content; also its storage name on the attachments volume. */
+  sha256: varchar('sha256', { length: 64 }),
   uploadedByUserId: int('uploaded_by_user_id').notNull(),
   uploadedAt: datetime('uploaded_at_UTC').default(utcNow).notNull(),
+  archivedAt: datetime('archived_at_UTC'),
+  archivedReason: varchar('archived_reason', { length: 255 }),
 })
 
 export const auditLog = mysqlTable('audit_log', {

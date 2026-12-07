@@ -839,6 +839,31 @@ export const migrationStatements: MigrationStep[] = [
     CONSTRAINT fk_measure_result_user FOREIGN KEY (recorded_by_user_id) REFERENCES user_account(user_account_id)
   )`,
 
+  // ── Attachments: content-addressed files on the attachments volume ─────────
+  // The file itself lives at <sha256[0:2]>/<sha256> on the volume (file_path);
+  // file_name is the sanitised display name only. Never deleted, only archived.
+  // The generated column is NULL for archived rows, so the unique key refuses
+  // the same file twice among a version's active attachments.
+  `ALTER TABLE agreement_attachment ADD COLUMN IF NOT EXISTS size_bytes BIGINT UNSIGNED NULL AFTER mime_type`,
+  `ALTER TABLE agreement_attachment ADD COLUMN IF NOT EXISTS sha256 VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL AFTER size_bytes`,
+  `ALTER TABLE agreement_attachment ADD COLUMN IF NOT EXISTS archived_at_UTC DATETIME NULL`,
+  `ALTER TABLE agreement_attachment ADD COLUMN IF NOT EXISTS archived_reason VARCHAR(255) NULL`,
+  `ALTER TABLE agreement_attachment ADD COLUMN IF NOT EXISTS sha256_active VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin GENERATED ALWAYS AS (CASE WHEN archived_at_UTC IS NULL THEN sha256 ELSE NULL END) STORED`,
+  {
+    sql: `CREATE UNIQUE INDEX uq_attachment_active_sha256 ON agreement_attachment (agreement_version_id, sha256_active)`,
+    when: [{ kind: 'indexMissing', table: 'agreement_attachment', index: 'uq_attachment_active_sha256' }],
+  },
+  // Attachments must survive their version: CASCADE → RESTRICT (same two-step
+  // pattern as the measure history key above).
+  {
+    sql: `ALTER TABLE agreement_attachment DROP FOREIGN KEY fk_attachment_version`,
+    when: [{ kind: 'fkDeleteRuleIsNot', table: 'agreement_attachment', constraint: 'fk_attachment_version', deleteRule: 'RESTRICT' }],
+  },
+  {
+    sql: `ALTER TABLE agreement_attachment ADD CONSTRAINT fk_attachment_version FOREIGN KEY (agreement_version_id) REFERENCES agreement_version(agreement_version_id) ON DELETE RESTRICT`,
+    when: fkMissing('agreement_attachment', 'fk_attachment_version'),
+  },
+
   // ── Views (always reference the *_UTC column names) ────────────────────────
   // Date-only view columns keep their historical output names
   // (effective_from, review_due_date) via aliases, so API JSON is unchanged.

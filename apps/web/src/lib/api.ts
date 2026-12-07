@@ -2,6 +2,7 @@
 // Copyright (C) 2026 UncleJS
 import type {
   AgreementDetail,
+  AttachmentList,
   AuditRow,
   Bootstrap,
   ComplianceDashboard,
@@ -53,8 +54,15 @@ export class ApiClient {
   constructor(private readonly config: ApiConfig) {}
 
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
+    const response = await this.send(path, init)
+    return (await response.json().catch(() => ({}))) as T
+  }
+
+  /** Sends the request with auth and returns the response; throws ApiError for any non-2xx. */
+  private async send(path: string, init?: RequestInit): Promise<Response> {
     const headers = new Headers(init?.headers)
-    headers.set('Content-Type', 'application/json')
+    // FormData bodies get their multipart Content-Type (with boundary) from the browser.
+    if (!(init?.body instanceof FormData)) headers.set('Content-Type', 'application/json')
     if (this.config.token) {
       headers.set('Authorization', `Bearer ${this.config.token}`)
     }
@@ -64,8 +72,8 @@ export class ApiClient {
       headers,
     })
 
-    const payload = await response.json().catch(() => ({}))
     if (!response.ok) {
+      const payload = await response.json().catch(() => ({}))
       const serverMessage = typeof payload?.message === 'string' ? payload.message
         : typeof payload?.error === 'string' ? payload.error
         : null
@@ -80,7 +88,33 @@ export class ApiClient {
       }
       throw new ApiError(message, response.status)
     }
-    return payload as T
+    return response
+  }
+
+  listAttachments(versionId: number, signal?: AbortSignal, options: { includeArchived?: boolean } = {}) {
+    const query = options.includeArchived ? '?includeArchived=true' : ''
+    return this.request<AttachmentList>(`/agreement-versions/${versionId}/attachments${query}`, { signal })
+  }
+
+  /** Multipart upload with a single `file` part. */
+  uploadAttachment(versionId: number, file: File) {
+    const body = new FormData()
+    body.append('file', file)
+    return this.request<AttachmentList & { agreementAttachmentId: number }>(`/agreement-versions/${versionId}/attachments`, { method: 'POST', body })
+  }
+
+  /** The file bytes; needs the Bearer token, so it cannot be a plain link. */
+  async downloadAttachment(attachmentId: number, signal?: AbortSignal): Promise<Blob> {
+    const response = await this.send(`/attachments/${attachmentId}/download`, { signal })
+    return response.blob()
+  }
+
+  archiveAttachment(attachmentId: number, reason: string | null) {
+    return this.request<AttachmentList>(`/attachments/${attachmentId}/archive`, { method: 'POST', body: JSON.stringify({ reason }) })
+  }
+
+  restoreAttachment(attachmentId: number) {
+    return this.request<AttachmentList>(`/attachments/${attachmentId}/restore`, { method: 'POST' })
   }
 
   login(input: { emailAddress: string; password: string }) {

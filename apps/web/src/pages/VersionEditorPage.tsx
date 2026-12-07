@@ -28,6 +28,7 @@ import { dateOnlyError, formatDateOnly, toDateOnlyValue } from '../lib/format'
 import { fieldA11y, focusFirstInvalid, hasErrors, type FieldErrors } from '../lib/formErrors'
 import { DIRECTION_OPTIONS, directionChoice, directionPayload, RECORDABLE_VERSION_STATUSES, VERSION_CSV_TEMPLATE, type DirectionChoice } from '../lib/results'
 import { SlideOver } from '../components/layout/SlideOver'
+import { AttachmentsPanel } from '../components/attachments/AttachmentsPanel'
 import { MeasureResultsPanel } from '../components/results/MeasureResultsPanel'
 import { ResultImport } from '../components/results/ResultImport'
 
@@ -763,6 +764,12 @@ export function VersionEditorPage() {
           </section>
         </div>
       </div>
+
+      {/* Attachments (all statuses: signed copies are uploaded after approval) */}
+      <section aria-labelledby="ve-attachments-heading" className="space-y-3 rounded-xl border border-border bg-background-panel p-5">
+        <h2 id="ve-attachments-heading" className="font-semibold text-foreground">Attachments</h2>
+        {Number.isFinite(numericVersionId) && <AttachmentsPanel key={numericVersionId} versionId={numericVersionId} headingId="ve-attachments-heading" />}
+      </section>
 
       {/* Measures */}
       <section aria-labelledby="ve-measures-heading" className="overflow-hidden rounded-xl border border-border bg-background-panel">

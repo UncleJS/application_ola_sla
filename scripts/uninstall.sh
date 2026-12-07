@@ -13,7 +13,7 @@ Default: stop services, reset failed units, remove containers, the pod, the buil
 image(s) + dangling labelled layers, pulled base images (unless in use), networks,
 secrets and stray files under \$HOME. Volumes and Quadlet units are KEPT.
 
-  --purge            also remove the named volumes (DESTROYS database data)
+  --purge            also remove the named volumes (DESTROYS database data and uploaded attachments)
   --remove-quadlets  also remove the repo's units from ${SYSTEMD_DIR} + daemon-reload
   --volumes, -v      deprecated alias for --purge
   --force, -f        skip the confirmation prompt for --purge
@@ -39,7 +39,7 @@ command -v podman >/dev/null 2>&1 || die "podman not found"
 command -v systemctl >/dev/null 2>&1 || die "systemctl not found"
 
 if $PURGE && ! $FORCE; then
-  warn "--purge deletes volumes (database data): ${VOLUMES[*]}"
+  warn "--purge deletes volumes (database data and uploaded attachments): ${VOLUMES[*]}"
   read -r -p "Type 'yes' to continue: " ans
   [[ "$ans" == "yes" ]] || die "Aborted."
 fi
@@ -128,7 +128,7 @@ if $PURGE; then add volume < <(podman volume ls --format '{{.Name}}' | own_names
 if $RM_QUADLETS; then
   # Loaded or active systemd units left behind once their unit files are gone.
   add "systemd unit" < <(systemctl --user list-units --all --plain --no-legend "${PROJECT_NAME}-*" 2>/dev/null \
-    | awk '{print $1}' | grep -E "^${PROJECT_NAME}-(pod-pod|db|dev|api-dev|web-dev|phpmyadmin|db-volume|dev-volume)\.service$" || true)
+    | awk '{print $1}' | grep -E "^${PROJECT_NAME}-(pod-pod|db|dev|api-dev|web-dev|phpmyadmin|db-volume|dev-volume|attachments-volume)\.service$" || true)
   while IFS= read -r f; do if [[ -e "$f" ]]; then LEFT+=("unit file: $f"); fi; done < <(unit_files)
 fi
 

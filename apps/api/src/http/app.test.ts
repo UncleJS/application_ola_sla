@@ -5,7 +5,7 @@ import { describe, expect, spyOn, test } from 'bun:test'
 
 // app.ts loads config/env, which refuses to start without a strong JWT secret.
 process.env.JWT_SECRET ??= 'unit-test-secret-0123456789abcdefghijklmnopqrstuvwxyz'
-const { createApp, requestBodyProblem } = await import('./app')
+const { createApp, discardBody, requestBodyProblem } = await import('./app')
 const { MAX_REQUEST_BODY_BYTES } = await import('./schemas')
 const { ALLOWED_ORIGINS } = await import('../config/env')
 
@@ -29,11 +29,38 @@ describe('requestBodyProblem', () => {
     }
     expect(requestBodyProblem(req('POST', { 'transfer-encoding': 'chunked', 'content-type': 'text/plain' }))?.statusCode).toBe(415)
   })
+  test('411 for a chunked JSON body, so the JSON limit cannot be bypassed', () => {
+    expect(requestBodyProblem(req('PUT', { 'transfer-encoding': 'chunked', 'content-type': 'application/json' }))?.statusCode).toBe(411)
+    expect(requestBodyProblem(req('PUT', { 'content-length': 'abc', 'content-type': 'application/json', 'transfer-encoding': 'chunked' }))?.statusCode).toBe(411)
+  })
   test('accepts JSON (any case, with parameters), empty bodies and GET', () => {
     expect(requestBodyProblem(req('POST', { 'content-length': '2', 'content-type': 'Application/JSON; charset=utf-8' }))).toBeNull()
     expect(requestBodyProblem(req('POST', { 'content-length': '0', 'content-type': 'text/plain' }))).toBeNull()
     expect(requestBodyProblem(req('POST', {}))).toBeNull()
     expect(requestBodyProblem(req('GET', { 'content-type': 'text/plain' }))).toBeNull()
+  })
+  test('the upload route takes multipart up to the attachment limit and needs a length', async () => {
+    const { ATTACHMENT_MAX_REQUEST_BYTES } = await import('../domain/attachments')
+    const upload = (headers: Record<string, string>, path = '/agreement-versions/7/attachments', method = 'POST') =>
+      new Request(`http://localhost${path}`, { method, headers })
+    const multipart = 'multipart/form-data; boundary=x'
+    expect(requestBodyProblem(upload({ 'content-length': String(ATTACHMENT_MAX_REQUEST_BYTES), 'content-type': multipart }))).toBeNull()
+    expect(requestBodyProblem(upload({ 'content-length': String(ATTACHMENT_MAX_REQUEST_BYTES + 1), 'content-type': multipart }))?.statusCode).toBe(413)
+    expect(requestBodyProblem(upload({ 'transfer-encoding': 'chunked', 'content-type': multipart }))?.statusCode).toBe(411)
+    // Only that path and method: elsewhere the JSON rules still apply.
+    expect(requestBodyProblem(upload({ 'content-length': '5', 'content-type': multipart }, '/agreement-versions/7/attachments/x'))?.statusCode).toBe(415)
+    expect(requestBodyProblem(upload({ 'content-length': '5', 'content-type': multipart }, '/agreement-versions/7/attachments', 'PUT'))?.statusCode).toBe(415)
+    expect(requestBodyProblem(upload({ 'content-length': String(MAX_REQUEST_BODY_BYTES + 1), 'content-type': multipart }, '/attachments/1/archive'))?.statusCode).toBe(413)
+  })
+})
+
+describe('discardBody', () => {
+  test('reads an unread body to the end and leaves used or empty bodies alone', async () => {
+    const request = new Request('http://localhost/x', { method: 'POST', body: 'x'.repeat(100_000) })
+    await discardBody(request)
+    expect(request.bodyUsed).toBe(true)
+    await discardBody(request)
+    await discardBody(new Request('http://localhost/x'))
   })
 })
 

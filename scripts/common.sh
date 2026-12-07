@@ -47,18 +47,19 @@ SERVICES_STOP=()
 for ((i = ${#SERVICES_START[@]} - 1; i >= 0; i--)); do SERVICES_STOP+=("${SERVICES_START[i]}"); done
 # Oneshot units Quadlet generates from the .volume files (RemainAfterExit=yes). They must be
 # stopped before their volume is removed, so the next start re-creates it with the project label.
-VOLUME_SERVICES=("${PROJECT_NAME}-dev-volume.service" "${PROJECT_NAME}-db-volume.service")
+VOLUME_SERVICES=("${PROJECT_NAME}-dev-volume.service" "${PROJECT_NAME}-db-volume.service" "${PROJECT_NAME}-attachments-volume.service")
 
 CONTAINERS=(
   "${PROJECT_NAME}-web-dev" "${PROJECT_NAME}-api-dev" "${PROJECT_NAME}-dev"
   "${PROJECT_NAME}-phpmyadmin" "${PROJECT_NAME}-db"
 )
 # Quadlet prefixes named volumes with "systemd-".
-VOLUMES=("systemd-${PROJECT_NAME}-dev" "systemd-${PROJECT_NAME}-db")
+# The attachments volume holds uploaded files (like the database, real data: only --purge removes it).
+VOLUMES=("systemd-${PROJECT_NAME}-dev" "systemd-${PROJECT_NAME}-db" "systemd-${PROJECT_NAME}-attachments")
 DEV_VOLUME="systemd-${PROJECT_NAME}-dev"
 # Anchored match for every name this repo creates. Never match by substring: other
 # stacks (e.g. job worktrees) may share the "application-ola-sla" prefix.
-NAME_RE="^(systemd-)?${PROJECT_NAME}-(pod|pod-infra|infra|db|dev|api-dev|web-dev|phpmyadmin)$"
+NAME_RE="^(systemd-)?${PROJECT_NAME}-(pod|pod-infra|infra|db|dev|api-dev|web-dev|phpmyadmin|attachments)$"
 
 # Print the lines of stdin that are names owned by this repo.
 own_names() { grep -E "${NAME_RE}" || true; }

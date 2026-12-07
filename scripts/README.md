@@ -183,7 +183,7 @@ scripts/uninstall.sh [--purge] [--remove-quadlets] [--force|-f] [-h|--help]
 
 | Flag | Description |
 |---|---|
-| `--purge` | Also remove the named volumes. **Destroys all database data.** Prompts for confirmation unless `-f` / `--force` |
+| `--purge` | Also remove the named volumes. **Destroys all database data and uploaded attachments.** Prompts for confirmation unless `-f` / `--force` |
 | `--remove-quadlets` | Also remove the repo's units from `~/.config/containers/systemd/` and run `daemon-reload` |
 | `--force`, `-f` | Skip the `--purge` confirmation prompt |
 | `--volumes`, `-v` | Deprecated alias for `--purge` |
@@ -206,7 +206,7 @@ Kept unless a flag is given:
 
 | Item | Removed by |
 |---|---|
-| Volumes `systemd-application-ola-sla-dev` (workspace) and `systemd-application-ola-sla-db` (database) | `--purge` |
+| Volumes `systemd-application-ola-sla-dev` (workspace), `systemd-application-ola-sla-db` (database) and `systemd-application-ola-sla-attachments` (uploaded attachments) | `--purge` |
 | Quadlet units in `~/.config/containers/systemd/` | `--remove-quadlets` |
 
 At the end it checks for leftovers (containers, pods, images, networks, secrets, volumes and units filtered to the repo's names) and **exits non-zero** if anything remains.
