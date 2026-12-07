@@ -1723,7 +1723,82 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/ValidationError'
+  /agreements/{agreementId}/compare:
+    get:
+      tags: [Agreements]
+      summary: Compare two versions of an agreement
+      description: |
+        Changes from version `from` to version `to` (agreement version ids; any
+        order, usually older to newer): changed fields, added and removed
+        services, parties, RACI and measures (matched by name; changed ones list
+        their changed fields and RACI), and a line diff of the document body.
+        Empty text and null count as the same; DECIMAL padding is dropped
+        ('99.5000' is '99.5'); line ends are normalised and a final newline is
+        ignored. Team, client and supplier names include archived records.
+        `document.tooLarge` is true, with no lines, when the diff would take more
+        than 2000 line edits, more than 50000 differing lines (after the common
+        start and end), or too much work.
+        `404` when either version is not on this agreement; `422` when they are
+        the same version, or a parameter is missing or not a positive integer.
+      parameters:
+        - $ref: '#/components/parameters/AgreementId'
+        - name: from
+          in: query
+          required: true
+          description: Agreement version id.
+          schema: { type: string, pattern: '^[0-9]{1,10}$' }
+        - name: to
+          in: query
+          required: true
+          description: Agreement version id.
+          schema: { type: string, pattern: '^[0-9]{1,10}$' }
+      responses:
+        '200':
+          description: The comparison
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VersionComparison'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /agreements/{agreementId}/versions:
+    get:
+      tags: [Agreements]
+      summary: List the agreement's versions without their content, newest first
+      parameters:
+        - $ref: '#/components/parameters/AgreementId'
+      responses:
+        '200':
+          description: The agreement and its versions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [agreement, versions]
+                properties:
+                  agreement:
+                    type: object
+                    required: [agreementId, agreementCode, agreementTitle]
+                    properties:
+                      agreementId: { type: integer }
+                      agreementCode: { type: string }
+                      agreementTitle: { type: string }
+                  versions:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: '#/components/schemas/CompareVersionHeader'
+                        - type: object
+                          properties:
+                            isCurrent: { type: integer, enum: [0, 1] }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
     post:
       tags: [Agreements]
       summary: Clone an existing version into a new draft (clones non-archived measures and their RACI)
@@ -2591,6 +2666,108 @@ components:
           maxItems: 200
           items:
             $ref: '#/components/schemas/PartyLink'
+    VersionComparison:
+      type: object
+      required: [agreementId, from, to, fields, services, parties, raci, measures, document]
+      properties:
+        agreementId: { type: integer }
+        from: { $ref: '#/components/schemas/CompareVersionHeader' }
+        to: { $ref: '#/components/schemas/CompareVersionHeader' }
+        fields:
+          type: array
+          description: Only fields that differ.
+          items: { $ref: '#/components/schemas/FieldChange' }
+        services:
+          type: object
+          required: [added, removed]
+          properties:
+            added: { type: array, items: { type: string } }
+            removed: { type: array, items: { type: string } }
+        parties:
+          type: object
+          description: Matched by type, party and role label; `changed` means the notes differ.
+          properties:
+            added: { type: array, items: { $ref: '#/components/schemas/ComparePartyItem' } }
+            removed: { type: array, items: { $ref: '#/components/schemas/ComparePartyItem' } }
+            changed:
+              type: array
+              items:
+                type: object
+                properties:
+                  from: { $ref: '#/components/schemas/ComparePartyItem' }
+                  to: { $ref: '#/components/schemas/ComparePartyItem' }
+        raci: { $ref: '#/components/schemas/CompareRaciDiff' }
+        measures:
+          type: object
+          required: [added, removed, changed, unchanged]
+          properties:
+            added: { type: array, items: { type: string }, description: Measure names. }
+            removed: { type: array, items: { type: string } }
+            changed:
+              type: array
+              items:
+                type: object
+                properties:
+                  measureName: { type: string }
+                  fields: { type: array, items: { $ref: '#/components/schemas/FieldChange' } }
+                  raci: { $ref: '#/components/schemas/CompareRaciDiff' }
+            unchanged: { type: integer }
+        document:
+          type: object
+          required: [tooLarge, added, removed, lines]
+          properties:
+            tooLarge: { type: boolean }
+            added: { type: integer }
+            removed: { type: integer }
+            lines:
+              type: array
+              items:
+                type: object
+                properties:
+                  op: { type: string, enum: [equal, add, remove] }
+                  text: { type: string }
+    CompareVersionHeader:
+      type: object
+      required: [agreementVersionId, versionNumber, versionTitle, statusCode]
+      properties:
+        agreementVersionId: { type: integer }
+        versionNumber: { type: integer }
+        versionTitle: { type: string }
+        statusCode: { type: string }
+    FieldChange:
+      type: object
+      required: [field, label, from, to]
+      properties:
+        field: { type: string }
+        label: { type: string }
+        from: { type: string, nullable: true }
+        to: { type: string, nullable: true }
+    ComparePartyItem:
+      type: object
+      properties:
+        partyType: { type: string }
+        party: { type: string, description: 'e.g. "Client: Acme"' }
+        roleLabel: { type: string }
+        notes: { type: string, nullable: true }
+    CompareRaciItem:
+      type: object
+      properties:
+        role: { type: string }
+        target: { type: string, description: 'e.g. "Team: Operations"' }
+        notes: { type: string, nullable: true }
+    CompareRaciDiff:
+      type: object
+      description: Matched by role and target; `changed` means the notes differ.
+      properties:
+        added: { type: array, items: { $ref: '#/components/schemas/CompareRaciItem' } }
+        removed: { type: array, items: { $ref: '#/components/schemas/CompareRaciItem' } }
+        changed:
+          type: array
+          items:
+            type: object
+            properties:
+              from: { $ref: '#/components/schemas/CompareRaciItem' }
+              to: { $ref: '#/components/schemas/CompareRaciItem' }
     ReviewSchedule:
       type: object
       properties:

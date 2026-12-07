@@ -260,3 +260,37 @@ export type DashboardReviews = {
 export type AuditRow = MasterRow
 
 export type ListResponse<T> = { items: T[] }
+
+// ── Version compare ────────────────────────────────────────────────────────
+
+export type DiffLine = { op: 'equal' | 'add' | 'remove'; text: string }
+export type FieldChange = { field: string; label: string; from: string | null; to: string | null }
+export type CompareRaciItem = { role: string; target: string; notes: string | null }
+export type ComparePartyItem = { partyType: string; party: string; roleLabel: string; notes: string | null }
+export type ListDiff<T> = { added: T[]; removed: T[]; changed: { from: T; to: T }[] }
+export type CompareVersionHeader = { agreementVersionId: Id; versionNumber: number; versionTitle: string; statusCode: string }
+
+/** GET /agreements/{id}/compare: changes from version `from` to version `to`. */
+export type VersionComparison = {
+  agreementId: Id
+  from: CompareVersionHeader
+  to: CompareVersionHeader
+  /** Only the fields that differ. */
+  fields: FieldChange[]
+  services: { added: string[]; removed: string[] }
+  parties: ListDiff<ComparePartyItem>
+  raci: ListDiff<CompareRaciItem>
+  measures: {
+    added: string[]
+    removed: string[]
+    changed: { measureName: string; fields: FieldChange[]; raci: ListDiff<CompareRaciItem> }[]
+    unchanged: number
+  }
+  document: { tooLarge: boolean; added: number; removed: number; lines: DiffLine[] }
+}
+
+/** GET /agreements/{id}/versions: the versions without their content, newest first. */
+export type VersionList = {
+  agreement: { agreementId: Id; agreementCode: string; agreementTitle: string }
+  versions: (CompareVersionHeader & { isCurrent?: number | boolean })[]
+}

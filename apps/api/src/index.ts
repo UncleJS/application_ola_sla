@@ -19,6 +19,7 @@ import { bootstrapRoutes } from './routes/bootstrap'
 import { masterRoutes } from './routes/master'
 import { measureRoutes } from './routes/measures'
 import { reviewScheduleRoutes } from './routes/reviewSchedules'
+import { compareRoutes } from './routes/compare'
 import { systemRoutes } from './routes/system'
 import { versionRoutes } from './routes/versions'
 
@@ -34,6 +35,7 @@ versionRoutes(app)
 approvalRoutes(app)
 measureRoutes(app)
 reviewScheduleRoutes(app)
+compareRoutes(app)
 auditRoutes(app)
 
 // ── Startup ───────────────────────────────────────────────────────────────────

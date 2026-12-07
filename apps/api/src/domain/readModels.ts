@@ -169,7 +169,35 @@ export function getReviewSchedules(agreementId: number) {
     .orderBy(desc(agreementReviewSchedule.agreementReviewScheduleId))
 }
 
-export async function getAgreementDetail(agreementId: number) {
+/** A lightweight list of an agreement's versions (no content), newest first. */
+export async function getVersionList(agreementId: number) {
+  const [record] = await db
+    .select({ agreementId: agreement.agreementId, agreementCode: agreement.agreementCode, agreementTitle: agreement.agreementTitle })
+    .from(agreement)
+    .where(eq(agreement.agreementId, agreementId))
+    .limit(1)
+  if (!record) throw new HttpError(404, 'Agreement not found.')
+  const versions = await db
+    .select({
+      agreementVersionId: agreementVersion.agreementVersionId,
+      versionNumber: agreementVersion.versionNumber,
+      versionTitle: agreementVersion.versionTitle,
+      statusCode: agreementStatus.statusCode,
+      isCurrent: agreementVersion.isCurrent,
+    })
+    .from(agreementVersion)
+    .innerJoin(agreementStatus, eq(agreementVersion.agreementStatusId, agreementStatus.agreementStatusId))
+    .where(eq(agreementVersion.agreementId, agreementId))
+    .orderBy(desc(agreementVersion.versionNumber))
+  return { agreement: record, versions }
+}
+
+/**
+ * The agreement with its versions and their content. With `onlyVersionIds`,
+ * only those versions are loaded (others are left out, not an error), and the
+ * review schedules and audit trail are skipped.
+ */
+export async function getAgreementDetail(agreementId: number, onlyVersionIds?: number[]) {
   const agreementRows = await db
     .select({
       agreementId: agreement.agreementId,
@@ -213,7 +241,9 @@ export async function getAgreementDetail(agreementId: number) {
     .from(agreementVersion)
     .innerJoin(agreementStatus, eq(agreementVersion.agreementStatusId, agreementStatus.agreementStatusId))
     .innerJoin(documentFormat, eq(agreementVersion.documentFormatId, documentFormat.documentFormatId))
-    .where(eq(agreementVersion.agreementId, agreementId))
+    .where(onlyVersionIds
+      ? and(eq(agreementVersion.agreementId, agreementId), inArray(agreementVersion.agreementVersionId, onlyVersionIds))
+      : eq(agreementVersion.agreementId, agreementId))
     .orderBy(desc(agreementVersion.versionNumber))
 
   const versionIds = versions.map((item) => item.agreementVersionId)
@@ -264,8 +294,8 @@ export async function getAgreementDetail(agreementId: number) {
           // Voided approvals belong to an earlier review round (see audit log).
           .where(and(inArray(agreementApproval.agreementVersionId, versionIds), isNull(agreementApproval.voidedAt)))
       : Promise.resolve([]),
-    getReviewSchedules(agreementId),
-    db.select().from(auditLog).where(and(eq(auditLog.entityType, 'agreement'), eq(auditLog.entityId, agreementId))).orderBy(desc(auditLog.auditLogId)).limit(100),
+    onlyVersionIds ? Promise.resolve([]) : getReviewSchedules(agreementId),
+    onlyVersionIds ? Promise.resolve([]) : db.select().from(auditLog).where(and(eq(auditLog.entityType, 'agreement'), eq(auditLog.entityId, agreementId))).orderBy(desc(auditLog.auditLogId)).limit(100),
     hasVersions
       ? db
           .select(measureColumns)

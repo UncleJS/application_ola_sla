@@ -682,7 +682,17 @@ export function VersionEditorPage() {
           </section>
 
           <section aria-labelledby="ve-approvals-heading" className="space-y-3 rounded-xl border border-border bg-background-panel p-5">
-            <h2 id="ve-approvals-heading" className="font-semibold text-foreground">Approvals</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 id="ve-approvals-heading" className="font-semibold text-foreground">Approvals</h2>
+              {version.versionNumber > 1 && (
+                <Link
+                  to={`/agreements/${id}/compare?to=${version.agreementVersionId}`}
+                  className="text-sm text-foreground underline underline-offset-2"
+                >
+                  What changed since the previous version?
+                </Link>
+              )}
+            </div>
 
             {(version.approvals ?? []).length > 0 && (
               <ul className="space-y-2 pb-2">

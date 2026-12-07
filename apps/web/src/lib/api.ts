@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 UncleJS
-import type { AgreementDetail, AuditRow, Bootstrap, CurrentAgreementRow, DashboardReviews, ListResponse, MasterData, MasterRow, Measure } from './types'
+import type { AgreementDetail, AuditRow, Bootstrap, CurrentAgreementRow, DashboardReviews, ListResponse, MasterData, MasterRow, Measure, VersionComparison, VersionList } from './types'
 
 export type ApiConfig = {
   baseUrl: string
@@ -80,6 +80,15 @@ export class ApiClient {
 
   getAgreement(agreementId: number, signal?: AbortSignal) {
     return this.request<AgreementDetail>(`/agreements/${agreementId}`, { signal })
+  }
+
+  listVersions(agreementId: number, signal?: AbortSignal) {
+    return this.request<VersionList>(`/agreements/${agreementId}/versions`, { signal })
+  }
+
+  compareVersions(agreementId: number, fromVersionId: number, toVersionId: number, signal?: AbortSignal) {
+    const query = new URLSearchParams({ from: String(fromVersionId), to: String(toVersionId) })
+    return this.request<VersionComparison>(`/agreements/${agreementId}/compare?${query}`, { signal })
   }
 
   listAgreements(signal?: AbortSignal, includeArchived = false) {
