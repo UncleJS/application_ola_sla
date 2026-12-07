@@ -1434,9 +1434,18 @@ paths:
     get:
       tags: [Agreements]
       summary: List agreements
+      description: |
+        Archived agreements are left out unless `includeArchived=true`. With it,
+        every row also carries `archived_at_UTC` and `archived_reason` (both
+        `null` for active agreements).
       parameters:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Offset'
+        - name: includeArchived
+          in: query
+          required: false
+          schema: { type: string, enum: ['true', 'false'] }
+          description: Also return archived agreements (default `false`).
       responses:
         '200':
           description: Agreement list
@@ -1506,6 +1515,57 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+  /agreements/{agreementId}/archive:
+    post:
+      tags: [Agreements]
+      summary: Archive an agreement (admins, the owning team, or the creator when there is no owning team; a reason is required)
+      description: |
+        Sets `archived_at_UTC` and `archived_reason`, and writes an `ARCHIVE` audit row.
+        The agreement disappears from the agreement list, the dashboard and pending
+        approvals, and every change to it or its versions returns `409` until it is
+        restored. Version statuses are not changed. `409` when it is already archived.
+      parameters:
+        - $ref: '#/components/parameters/AgreementId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgreementArchiveRequest'
+      responses:
+        '200':
+          description: Archived; returns the agreement detail
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /agreements/{agreementId}/restore:
+    post:
+      tags: [Agreements]
+      summary: Restore an archived agreement (admins, the owning team, or the creator when there is no owning team)
+      description: |
+        Clears `archived_at_UTC` and `archived_reason`, and writes a `RESTORE` audit row.
+        `409` when the agreement is not archived, or when an active agreement with the
+        same code was created while it was archived.
+      parameters:
+        - $ref: '#/components/parameters/AgreementId'
+      responses:
+        '200':
+          description: Restored; returns the agreement detail
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /agreements/{agreementId}/versions:
     post:
       tags: [Agreements]
@@ -2041,6 +2101,11 @@ components:
         `Content-Type: application/json`.
       properties:
         reason: { type: [string, 'null'], maxLength: 255 }
+    AgreementArchiveRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string, minLength: 1, maxLength: 255, description: Why the agreement is archived (not blank). }
     MeasureIdResponse:
       type: object
       required: [agreementMeasureId]

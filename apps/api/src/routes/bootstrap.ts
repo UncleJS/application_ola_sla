@@ -18,7 +18,12 @@ export const bootstrapRoutes = (app: BaseApp) =>
       queryRows('SELECT * FROM vw_due_reviews ORDER BY review_due_date ASC'),
       queryRows('SELECT * FROM vw_pending_approvals ORDER BY agreement_approval_id DESC'),
       queryRows('SELECT * FROM vw_versions_missing_accountable ORDER BY agreement_version_id DESC'),
-      queryRows("SELECT * FROM vw_version_history WHERE status_code = 'SUPERSEDED' ORDER BY updated_at_UTC DESC LIMIT 20"),
+      // Archived agreements are hidden from the dashboard (the view itself keeps them for history).
+      queryRows(
+        `SELECT vh.* FROM vw_version_history vh
+           INNER JOIN agreement a ON a.agreement_id = vh.agreement_id AND a.archived_at_UTC IS NULL
+          WHERE vh.status_code = 'SUPERSEDED' ORDER BY vh.updated_at_UTC DESC LIMIT 20`,
+      ),
       queryRows('SELECT COUNT(*) AS agreement_count FROM vw_current_agreements'),
       queryRows(`SELECT * FROM vw_current_agreements ORDER BY updated_at_UTC DESC LIMIT ${RECENT_AGREEMENTS_LIMIT}`),
     ])

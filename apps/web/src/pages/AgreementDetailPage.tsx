@@ -2,10 +2,11 @@
 // Copyright (C) 2026 UncleJS
 import { useCallback, useEffect, useId, useState } from 'react'
 import { Link, useParams, useNavigate } from 'react-router-dom'
-import { ChevronRight } from 'lucide-react'
+import { Archive, ChevronRight, RotateCcw } from 'lucide-react'
 import { useApp, useBootstrapMaps } from '../context/useApp'
 import { StatusBadge } from '../components/data/StatusBadge'
 import { Button } from '../components/ui/Button'
+import { Input } from '../components/ui/Input'
 import { ConfirmDialog } from '../components/layout/ConfirmDialog'
 import { ApiError, isAbortError } from '../lib/api'
 import type { AgreementDetail, AgreementVersion } from '../lib/types'
@@ -14,7 +15,7 @@ import { useToast } from '../components/feedback/toastContext'
 
 export function AgreementDetailPage() {
   const { id } = useParams<{ id: string }>()
-  const { api, setError, reloadBootstrap } = useApp()
+  const { api, setError, reloadBootstrap, isAdmin, user, bootstrap } = useApp()
   const { notify } = useToast()
   const navigate = useNavigate()
   const [agreement, setAgreement] = useState<AgreementDetail | null>(null)
@@ -22,6 +23,9 @@ export function AgreementDetailPage() {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [cloneConfirm, setCloneConfirm] = useState(false)
+  const [archiveOpen, setArchiveOpen] = useState(false)
+  const [archiveReason, setArchiveReason] = useState('')
+  const [restoreOpen, setRestoreOpen] = useState(false)
 
   const { userMap, teamMap, clientMap, supplierMap } = useBootstrapMaps()
 
@@ -64,6 +68,37 @@ export function AgreementDetailPage() {
     }
   }
 
+  async function handleArchive() {
+    if (!agreement || !archiveReason.trim()) return
+    setBusy(true)
+    try {
+      setAgreement(await api.archiveAgreement(agreement.agreement.agreementId, archiveReason.trim()))
+      await reloadBootstrap()
+      setArchiveOpen(false)
+      setArchiveReason('')
+      notify('Agreement archived.')
+    } catch (e) {
+      notify((e as Error).message, 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleRestore() {
+    if (!agreement) return
+    setBusy(true)
+    try {
+      setAgreement(await api.restoreAgreement(agreement.agreement.agreementId))
+      await reloadBootstrap()
+      setRestoreOpen(false)
+      notify('Agreement restored.')
+    } catch (e) {
+      notify((e as Error).message, 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   if (loading) return <p role="status" className="p-8 text-center text-foreground">Loading…</p>
   if (loadError) {
     return (
@@ -82,6 +117,12 @@ export function AgreementDetailPage() {
 
   const clientName = agmt.clientId != null ? clientMap[agmt.clientId] : undefined
   const teamName = agmt.owningTeamId != null ? teamMap[agmt.owningTeamId] : undefined
+  const isArchived = Boolean(agmt.archivedAt)
+  // Mirrors the API's assertAgreementPermission; the server still decides.
+  const me = bootstrap?.currentUser ?? user
+  const canManage = isAdmin || (me != null && (
+    agmt.owningTeamId != null ? me.internalTeamId === agmt.owningTeamId : me.userAccountId === agmt.createdByUserId
+  ))
 
   return (
     <div className="space-y-6">
@@ -97,6 +138,7 @@ export function AgreementDetailPage() {
             <div className="flex items-center gap-3 flex-wrap">
               <span className="font-mono text-sm text-foreground">{agmt.agreementCode}</span>
               <StatusBadge status={currentVersion?.statusCode} />
+              {isArchived && <StatusBadge status="ARCHIVED" />}
               <span className="rounded-full border border-border px-2.5 py-0.5 text-xs text-foreground">{agmt.agreementTypeCode}</span>
             </div>
             <h1 className="mt-2 text-2xl font-bold text-foreground">{agmt.agreementTitle}</h1>
@@ -105,10 +147,34 @@ export function AgreementDetailPage() {
               {teamName && <span>Owning Team: <span className="text-foreground">{teamName}</span></span>}
             </div>
           </div>
-          <Button variant="secondary" onClick={() => setCloneConfirm(true)} disabled={busy}>
-            + Clone current version
-          </Button>
+          {!isArchived && (
+            <div className="flex flex-wrap gap-2">
+              <Button variant="secondary" onClick={() => setCloneConfirm(true)} disabled={busy}>
+                + Clone current version
+              </Button>
+              {canManage && (
+                <Button variant="danger" onClick={() => setArchiveOpen(true)} disabled={busy}>
+                  <Archive aria-hidden="true" className="mr-1.5 inline h-4 w-4" />
+                  Archive
+                </Button>
+              )}
+            </div>
+          )}
         </div>
+        {isArchived && (
+          <div role="status" className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed border-danger bg-background-elevated p-3 text-sm text-foreground">
+            <p>
+              Archived <span className="font-mono">{formatLocalDateTime(agmt.archivedAt)}</span>
+              {agmt.archivedReason && <> — {agmt.archivedReason}</>}. It is read-only and hidden from lists and the dashboard.
+            </p>
+            {canManage && (
+              <Button variant="secondary" onClick={() => setRestoreOpen(true)} disabled={busy}>
+                <RotateCcw aria-hidden="true" className="mr-1.5 inline h-4 w-4" />
+                Restore
+              </Button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Versions */}
@@ -123,6 +189,7 @@ export function AgreementDetailPage() {
             teamMap={teamMap}
             clientMap={clientMap}
             supplierMap={supplierMap}
+            readOnly={isArchived}
             onNavigate={() => navigate(`/agreements/${agmt.agreementId}/versions/${version.agreementVersionId}/edit`)}
           />
         ))}
@@ -154,13 +221,55 @@ export function AgreementDetailPage() {
         onConfirm={handleClone}
         onCancel={() => setCloneConfirm(false)}
       />
+
+      <ConfirmDialog
+        open={archiveOpen}
+        title="Archive agreement?"
+        danger
+        pending={busy}
+        confirmLabel="Archive"
+        confirmDisabled={!archiveReason.trim()}
+        message={
+          <>
+            <p>
+              Archive <span className="font-semibold">{agmt.agreementCode}</span>? It becomes read-only and is hidden from
+              the agreement list, the dashboard and pending approvals. Version statuses are kept, and it can be restored later.
+            </p>
+            <div className="mt-3">
+              <label htmlFor="agreement-archive-reason" className="mb-1 block text-sm text-foreground">
+                Reason <span className="text-xs">(required)</span>
+              </label>
+              <Input
+                id="agreement-archive-reason"
+                placeholder="e.g. Contract ended, Replaced by SLA-0042…"
+                maxLength={255}
+                value={archiveReason}
+                onChange={(e) => setArchiveReason(e.target.value)}
+              />
+            </div>
+          </>
+        }
+        onConfirm={handleArchive}
+        onCancel={() => { setArchiveOpen(false); setArchiveReason('') }}
+      />
+
+      <ConfirmDialog
+        open={restoreOpen}
+        title="Restore agreement?"
+        pending={busy}
+        confirmLabel="Restore"
+        message={<p>Restore <span className="font-semibold">{agmt.agreementCode}</span>? It returns to the lists and can be edited again.</p>}
+        onConfirm={handleRestore}
+        onCancel={() => setRestoreOpen(false)}
+      />
     </div>
   )
 }
 
-function VersionRow({ version, userMap, teamMap, clientMap, supplierMap, onNavigate }: {
+function VersionRow({ version, userMap, teamMap, clientMap, supplierMap, readOnly, onNavigate }: {
   version: AgreementVersion
   agreementId: number
+  readOnly: boolean
   userMap: Record<string, string>
   teamMap: Record<string, string>
   clientMap: Record<string, string>
@@ -170,7 +279,8 @@ function VersionRow({ version, userMap, teamMap, clientMap, supplierMap, onNavig
   const [expanded, setExpanded] = useState(false)
   const detailsId = useId()
   // Matches the server's editable statuses (apps/api EDITABLE_STATUSES).
-  const canEdit = ['DRAFT', 'UNDER_REVIEW', 'REJECTED'].includes(version.statusCode)
+  // An archived agreement is read-only whatever the version status.
+  const canEdit = !readOnly && ['DRAFT', 'UNDER_REVIEW', 'REJECTED'].includes(version.statusCode)
   const measures = version.measures ?? []
   const approvals = version.approvals ?? []
 

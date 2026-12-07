@@ -8,7 +8,7 @@ import type { BaseApp } from '../http/app'
 import { requireUser } from '../auth/guard'
 import { getLookupIds } from '../db/lookups'
 import { onDuplicate, queryRows, withTransaction } from '../db/pool'
-import { assertCanMutateAgreement, lockAgreement } from '../domain/locking'
+import { assertAgreementPermission, assertCanMutateAgreement, lockAgreement } from '../domain/locking'
 import {
   replaceVersionParties,
   replaceVersionRaci,
@@ -16,6 +16,7 @@ import {
   validatePartyLinks,
   validateRaciAssignments,
 } from '../domain/raci'
+import { reconcileActiveVersions } from '../domain/reconcile'
 import { getAgreementDetail } from '../domain/readModels'
 import { Name, OptId, OptText, Pagination, RaciAssignment, VersionContentFields } from '../http/schemas'
 import { HttpError } from '../lib/errors'
@@ -29,10 +30,18 @@ export const agreementRoutes = (app: BaseApp) =>
     async ({ query }) => {
       const limit = parseIntParam(query.limit, 500, 1, 1000, 'limit')
       const offset = parseIntParam(query.offset, 0, 0, 1_000_000, 'offset')
-      const items = await queryRows('SELECT * FROM vw_current_agreements ORDER BY updated_at_UTC DESC LIMIT ? OFFSET ?', [limit, offset])
+      const includeArchived = query.includeArchived === 'true'
+      const items = includeArchived
+        ? await queryRows('SELECT * FROM vw_all_agreements ORDER BY updated_at_UTC DESC LIMIT ? OFFSET ?', [limit, offset])
+        : await queryRows('SELECT * FROM vw_current_agreements ORDER BY updated_at_UTC DESC LIMIT ? OFFSET ?', [limit, offset])
       return { items, limit, offset }
     },
-    { query: Pagination },
+    {
+      query: t.Object({
+        ...Pagination.properties,
+        includeArchived: t.Optional(t.Union([t.Literal('true'), t.Literal('false')])),
+      }),
+    },
   )
   .get(
     '/agreements/next-code',
@@ -131,6 +140,53 @@ export const agreementRoutes = (app: BaseApp) =>
     },
   )
   .get('/agreements/:agreementId', ({ params }) => getAgreementDetail(parseId(params.agreementId)))
+  // ── Archive / restore ─────────────────────────────────────────────────────
+  // Archiving hides the agreement from lists, the dashboard and pending
+  // approvals, and makes it read-only. Version statuses are left as they are,
+  // so a restore brings the agreement back exactly as it was.
+  .post(
+    '/agreements/:agreementId/archive',
+    async ({ params, body, authUser }) => {
+      const actor = requireUser(authUser)
+      const agreementId = parseId(params.agreementId)
+      const reason = body.reason.trim()
+      await withTransaction(async ({ conn, tx }) => {
+        const agreementRow = await lockAgreement(conn, agreementId)
+        assertAgreementPermission(actor, agreementRow)
+        if (agreementRow.archivedAt) throw new HttpError(409, 'Agreement is already archived.')
+        await conn.execute(
+          'UPDATE agreement SET archived_at_UTC = UTC_TIMESTAMP(), archived_reason = ?, updated_at_UTC = UTC_TIMESTAMP() WHERE agreement_id = ?',
+          [reason, agreementId],
+        )
+        await writeAudit(tx, 'agreement', agreementId, 'ARCHIVE', actor.userAccountId, { archivedAt: null }, { reason })
+      })
+      return getAgreementDetail(agreementId)
+    },
+    { body: t.Object({ reason: Name(255) }) },
+  )
+  .post('/agreements/:agreementId/restore', async ({ params, authUser }) => {
+    const actor = requireUser(authUser)
+    const agreementId = parseId(params.agreementId)
+    await withTransaction(async ({ conn, tx }) => {
+      const agreementRow = await lockAgreement(conn, agreementId)
+      assertAgreementPermission(actor, agreementRow)
+      if (!agreementRow.archivedAt) throw new HttpError(409, 'Agreement is not archived.')
+      // The code is unique among active agreements only, so a replacement
+      // created while this one was archived blocks the restore.
+      await onDuplicate(
+        () => conn.execute(
+          'UPDATE agreement SET archived_at_UTC = NULL, archived_reason = NULL, updated_at_UTC = UTC_TIMESTAMP() WHERE agreement_id = ?',
+          [agreementId],
+        ),
+        'An active agreement already uses this code.',
+      )
+      await writeAudit(tx, 'agreement', agreementId, 'RESTORE', actor.userAccountId, { archivedAt: agreementRow.archivedAt }, { archivedAt: null })
+    })
+    // Reconcile skips archived agreements, so an APPROVED version whose
+    // effective date passed while archived is activated now, not at the next tick.
+    await reconcileActiveVersions(agreementId)
+    return getAgreementDetail(agreementId)
+  })
   .post(
     '/agreements/:agreementId/versions',
     async ({ params, body, authUser, set }) => {
