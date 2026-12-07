@@ -1605,6 +1605,124 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+  /agreements/{agreementId}/review-schedule:
+    get:
+      tags: [Agreements]
+      summary: Return the agreement's active review schedule
+      description: |
+        `schedule` is `null` when the agreement has no active schedule. All
+        schedules, including deactivated ones, are in the agreement detail as
+        `reviewSchedules`; the active one is also there as `reviewSchedule`.
+      parameters:
+        - $ref: '#/components/parameters/AgreementId'
+      responses:
+        '200':
+          description: The active schedule, or null
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [schedule]
+                properties:
+                  schedule:
+                    nullable: true
+                    allOf:
+                      - $ref: '#/components/schemas/ReviewSchedule'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [Agreements]
+      summary: Create or update the agreement's review schedule (admins, the owning team, or the creator when there is no owning team)
+      description: |
+        An agreement has at most one active schedule: this updates it in place,
+        or creates it. Writes a `REVIEW_SCHEDULE_SET` audit row on the agreement.
+        While a schedule is active, its next review date is the agreement's review
+        due date on the dashboard and in the agreement lists.
+        `422` for a frequency outside 1–120 months, a next review date that is not
+        a real `yyyy-MM-dd` date between 2000-01-01 and 2999-12-31, or a new owner
+        team that does not exist or is archived. `409` for an archived agreement.
+      parameters:
+        - $ref: '#/components/parameters/AgreementId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewScheduleRequest'
+      responses:
+        '200':
+          description: Saved; returns the agreement detail
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    delete:
+      tags: [Agreements]
+      summary: Remove the agreement's review schedule (same permission as PUT)
+      description: |
+        Deactivates the schedule (it is kept as history) and writes a
+        `REVIEW_SCHEDULE_REMOVE` audit row. The review due date falls back to the
+        one on the agreement's ACTIVE and APPROVED versions. `404` when there is
+        no active schedule; `409` for an archived agreement.
+      parameters:
+        - $ref: '#/components/parameters/AgreementId'
+      responses:
+        '200':
+          description: Removed; returns the agreement detail
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /agreements/{agreementId}/review-schedule/complete:
+    post:
+      tags: [Agreements]
+      summary: Record a completed review and move the next review on (same permission as PUT)
+      description: |
+        Sets the last review date to today (UTC) and moves the next review date on
+        by the frequency. When that is still not after today (the review was
+        overdue by a full cycle or more), the next review is today plus the
+        frequency. Dates land on the schedule's anchor day (the day of the date
+        last set with PUT), clamped to shorter months without drifting:
+        2027-01-31 → 2027-02-28 → 2027-03-31.
+        Writes a `REVIEW_COMPLETED` audit row with the optional notes.
+        `404` when there is no active schedule. `409` for an archived agreement;
+        when `expectedNextReviewDate` is not the schedule's next review date (the
+        page is stale); when a review was already recorded today; or when the next
+        review is more than 90 days away (change the date with PUT instead).
+        `422` when the next date would be after 2999-12-31.
+      parameters:
+        - $ref: '#/components/parameters/AgreementId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewCompleteRequest'
+      responses:
+        '200':
+          description: Recorded; returns the agreement detail
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /agreements/{agreementId}/versions:
     post:
       tags: [Agreements]
@@ -1998,7 +2116,12 @@ paths:
       tags: [Dashboard]
       summary: Return review, approval, supersession, and RACI dashboard data
       description: |
-        - `dueReviews`, `pendingApprovals`: open review and approval work.
+        - `dueReviews`: reviews that are overdue or due within 90 days. A row per
+          agreement with an active review schedule (`review_source: SCHEDULE`, its
+          next review date), and otherwise a row per ACTIVE or APPROVED version with
+          a review due date (`review_source: VERSION`). `days_until_review` is
+          negative when overdue.
+        - `pendingApprovals`: open approval work.
         - `missingAccountable`: versions without exactly one Accountable RACI.
         - `recentlySuperseded`: the 20 most recently superseded versions.
         - `agreementCount`: number of current (non-archived) agreements.
@@ -2468,6 +2591,40 @@ components:
           maxItems: 200
           items:
             $ref: '#/components/schemas/PartyLink'
+    ReviewSchedule:
+      type: object
+      properties:
+        agreementReviewScheduleId: { type: integer }
+        agreementId: { type: integer }
+        reviewFrequencyMonths: { type: integer, minimum: 1, maximum: 120 }
+        nextReviewDate: { type: string, format: date, description: 'UTC calendar date, yyyy-MM-dd' }
+        reviewOwnerTeamId: { type: integer, nullable: true }
+        reviewOwnerTeamName: { type: string, nullable: true }
+        reviewOwnerTeamArchived: { type: integer, enum: [0, 1], nullable: true }
+        lastReviewedDate: { type: string, format: date, nullable: true }
+        isActive: { type: integer, enum: [0, 1] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    ReviewScheduleRequest:
+      type: object
+      required: [reviewFrequencyMonths, nextReviewDate]
+      properties:
+        reviewFrequencyMonths: { type: integer, minimum: 1, maximum: 120 }
+        nextReviewDate:
+          type: string
+          format: date
+          pattern: '^\d{4}-\d{2}-\d{2}$'
+          description: 'UTC calendar date, yyyy-MM-dd, between 2000-01-01 and 2999-12-31'
+        reviewOwnerTeamId: { type: integer, minimum: 1, nullable: true }
+    ReviewCompleteRequest:
+      type: object
+      required: [expectedNextReviewDate]
+      properties:
+        expectedNextReviewDate:
+          type: string
+          format: date
+          description: The next review date the client showed; must match the schedule's (optimistic concurrency).
+        notes: { type: string, maxLength: 1000, nullable: true }
     VersionStatusTransitionRequest:
       type: object
       required: [statusCode]

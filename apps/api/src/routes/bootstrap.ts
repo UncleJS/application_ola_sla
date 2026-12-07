@@ -8,6 +8,8 @@ import { getBootstrapPayload } from '../domain/readModels'
 
 /** Agreements listed on the dashboard (the full list is GET /agreements). */
 const RECENT_AGREEMENTS_LIMIT = 8
+/** Reviews due within this many days (and all overdue ones) are listed on the dashboard. */
+const DUE_REVIEW_WINDOW_DAYS = 90
 
 export const bootstrapRoutes = (app: BaseApp) =>
   app
@@ -15,7 +17,8 @@ export const bootstrapRoutes = (app: BaseApp) =>
   // ── Dashboard ─────────────────────────────────────────────────────────────
   .get('/dashboard/reviews', async () => {
     const [dueReviews, pendingApprovals, missingAccountable, recentlySuperseded, countRows, recentAgreements] = await Promise.all([
-      queryRows('SELECT * FROM vw_due_reviews ORDER BY review_due_date ASC'),
+      // Overdue and due within the next 90 days (the dashboard buckets them).
+      queryRows(`SELECT * FROM vw_due_reviews WHERE days_until_review <= ${DUE_REVIEW_WINDOW_DAYS} ORDER BY review_due_date ASC, agreement_id ASC`),
       queryRows('SELECT * FROM vw_pending_approvals ORDER BY agreement_approval_id DESC'),
       queryRows('SELECT * FROM vw_versions_missing_accountable ORDER BY agreement_version_id DESC'),
       // Archived agreements are hidden from the dashboard (the view itself keeps them for history).

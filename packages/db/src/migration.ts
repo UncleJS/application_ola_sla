@@ -782,6 +782,34 @@ export const migrationStatements: MigrationStep[] = [
     }),
   ),
 
+  // ── Review schedules: one active schedule per agreement ────────────────────
+  // Deactivated rows stay as history; the generated column is NULL for them,
+  // so the unique key only covers the active row.
+  `ALTER TABLE agreement_review_schedule ADD COLUMN IF NOT EXISTS last_reviewed_date_UTC DATE NULL`,
+  `ALTER TABLE agreement_review_schedule ADD COLUMN IF NOT EXISTS updated_at_UTC DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP`,
+  // Day of month the schedule lands on (1-31), so month-end clamping does not drift; NULL means the day of the next review date.
+  `ALTER TABLE agreement_review_schedule ADD COLUMN IF NOT EXISTS review_anchor_day TINYINT NULL`,
+  `ALTER TABLE agreement_review_schedule ADD COLUMN IF NOT EXISTS agreement_id_active INT GENERATED ALWAYS AS (CASE WHEN is_active = 1 THEN agreement_id ELSE NULL END) STORED`,
+  {
+    // Older duplicates (none expected) are deactivated so the key can be built; the newest stays active.
+    sql: `UPDATE agreement_review_schedule rs
+      INNER JOIN (
+        SELECT agreement_id, MAX(agreement_review_schedule_id) AS keep_id
+          FROM agreement_review_schedule
+         WHERE is_active = 1
+         GROUP BY agreement_id
+        HAVING COUNT(*) > 1
+      ) dup ON dup.agreement_id = rs.agreement_id AND rs.agreement_review_schedule_id <> dup.keep_id
+      SET rs.is_active = 0
+      WHERE rs.is_active = 1`,
+    when: [{ kind: 'indexMissing', table: 'agreement_review_schedule', index: 'uq_review_schedule_active_agreement' }],
+    logAffected: 'deactivated duplicate active review schedules',
+  },
+  {
+    sql: `CREATE UNIQUE INDEX uq_review_schedule_active_agreement ON agreement_review_schedule (agreement_id_active)`,
+    when: [{ kind: 'indexMissing', table: 'agreement_review_schedule', index: 'uq_review_schedule_active_agreement' }],
+  },
+
   // ── Views (always reference the *_UTC column names) ────────────────────────
   // Date-only view columns keep their historical output names
   // (effective_from, review_due_date) via aliases, so API JSON is unchanged.
@@ -798,7 +826,7 @@ export const migrationStatements: MigrationStep[] = [
       av.version_title,
       st.status_code AS status_code,
       av.effective_from_UTC AS effective_from,
-      av.review_due_date_UTC AS review_due_date,
+      COALESCE(rs.next_review_date_UTC, av.review_due_date_UTC) AS review_due_date,
       av.approval_date_UTC,
       av.created_at_UTC,
       av.updated_at_UTC
@@ -808,6 +836,7 @@ export const migrationStatements: MigrationStep[] = [
     LEFT JOIN internal_team it ON it.internal_team_id = a.owning_team_id
     LEFT JOIN agreement_version av ON av.agreement_version_id = a.current_version_id
     LEFT JOIN agreement_status st ON st.agreement_status_id = av.agreement_status_id
+    LEFT JOIN agreement_review_schedule rs ON rs.agreement_id = a.agreement_id AND rs.is_active = 1
     WHERE a.archived_at_UTC IS NULL`,
   // Same rows as vw_current_agreements, archived ones included, plus the
   // archive columns (GET /agreements?includeArchived=true).
@@ -824,7 +853,7 @@ export const migrationStatements: MigrationStep[] = [
       av.version_title,
       st.status_code AS status_code,
       av.effective_from_UTC AS effective_from,
-      av.review_due_date_UTC AS review_due_date,
+      COALESCE(rs.next_review_date_UTC, av.review_due_date_UTC) AS review_due_date,
       av.approval_date_UTC,
       av.created_at_UTC,
       av.updated_at_UTC,
@@ -835,8 +864,35 @@ export const migrationStatements: MigrationStep[] = [
     LEFT JOIN client cl ON cl.client_id = a.client_id
     LEFT JOIN internal_team it ON it.internal_team_id = a.owning_team_id
     LEFT JOIN agreement_version av ON av.agreement_version_id = a.current_version_id
-    LEFT JOIN agreement_status st ON st.agreement_status_id = av.agreement_status_id`,
+    LEFT JOIN agreement_status st ON st.agreement_status_id = av.agreement_status_id
+    LEFT JOIN agreement_review_schedule rs ON rs.agreement_id = a.agreement_id AND rs.is_active = 1`,
+  // One row per agreement with an active review schedule (its next review
+  // date) whose current version is live (ACTIVE or APPROVED), plus, for
+  // agreements without a schedule, the review due date of each ACTIVE or
+  // APPROVED version (the earlier behaviour). Nothing is due before a version
+  // is live, with or without a schedule.
   `CREATE OR REPLACE VIEW vw_due_reviews AS
+    SELECT
+      a.agreement_id,
+      a.agreement_code,
+      a.agreement_title,
+      cv.agreement_version_id,
+      cv.version_number,
+      rs.next_review_date_UTC AS review_due_date,
+      DATEDIFF(rs.next_review_date_UTC, UTC_DATE()) AS days_until_review,
+      'SCHEDULE' AS review_source,
+      rs.review_frequency_months,
+      rs.review_owner_team_id,
+      it.team_name AS review_owner_team_name
+    FROM agreement_review_schedule rs
+    INNER JOIN agreement a ON a.agreement_id = rs.agreement_id
+    LEFT JOIN agreement_version cv ON cv.agreement_version_id = a.current_version_id
+    LEFT JOIN internal_team it ON it.internal_team_id = rs.review_owner_team_id
+    INNER JOIN agreement_status cst ON cst.agreement_status_id = cv.agreement_status_id
+    WHERE rs.is_active = 1
+      AND cst.status_code IN ('ACTIVE', 'APPROVED')
+      AND a.archived_at_UTC IS NULL
+    UNION ALL
     SELECT
       a.agreement_id,
       a.agreement_code,
@@ -844,13 +900,21 @@ export const migrationStatements: MigrationStep[] = [
       av.agreement_version_id,
       av.version_number,
       av.review_due_date_UTC AS review_due_date,
-      DATEDIFF(av.review_due_date_UTC, UTC_DATE()) AS days_until_review
+      DATEDIFF(av.review_due_date_UTC, UTC_DATE()) AS days_until_review,
+      'VERSION' AS review_source,
+      NULL AS review_frequency_months,
+      NULL AS review_owner_team_id,
+      NULL AS review_owner_team_name
     FROM agreement_version av
     INNER JOIN agreement a ON a.agreement_id = av.agreement_id
     INNER JOIN agreement_status st ON st.agreement_status_id = av.agreement_status_id
     WHERE av.review_due_date_UTC IS NOT NULL
       AND st.status_code IN ('ACTIVE', 'APPROVED')
-      AND a.archived_at_UTC IS NULL`,
+      AND a.archived_at_UTC IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM agreement_review_schedule rs2
+         WHERE rs2.agreement_id = a.agreement_id AND rs2.is_active = 1
+      )`,
   `CREATE OR REPLACE VIEW vw_pending_approvals AS
     SELECT
       aa.agreement_approval_id,

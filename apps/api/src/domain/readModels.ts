@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 UncleJS
 
-import { and, desc, eq, inArray, isNull } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import {
   agreement,
   agreementApproval,
@@ -138,6 +138,37 @@ export const measureRaciColumns = {
   notes: agreementMeasureRaci.notes,
 }
 
+/** The active schedule among an agreement's schedules (at most one is active), or null. */
+export function getActiveReviewSchedule<T extends { isActive: number | boolean }>(schedules: readonly T[]): T | null {
+  return schedules.find((item) => Number(item.isActive) === 1) ?? null
+}
+
+/**
+ * An agreement's review schedules, newest first, deactivated ones included.
+ * The owner team's name comes along, so an archived team (not in the master
+ * data) can still be named.
+ */
+export function getReviewSchedules(agreementId: number) {
+  return db
+    .select({
+      agreementReviewScheduleId: agreementReviewSchedule.agreementReviewScheduleId,
+      agreementId: agreementReviewSchedule.agreementId,
+      reviewFrequencyMonths: agreementReviewSchedule.reviewFrequencyMonths,
+      nextReviewDate: agreementReviewSchedule.nextReviewDate,
+      reviewOwnerTeamId: agreementReviewSchedule.reviewOwnerTeamId,
+      reviewOwnerTeamName: internalTeam.teamName,
+      reviewOwnerTeamArchived: sql<number>`(${internalTeam.archivedAt} IS NOT NULL)`,
+      lastReviewedDate: agreementReviewSchedule.lastReviewedDate,
+      isActive: agreementReviewSchedule.isActive,
+      createdAt: agreementReviewSchedule.createdAt,
+      updatedAt: agreementReviewSchedule.updatedAt,
+    })
+    .from(agreementReviewSchedule)
+    .leftJoin(internalTeam, eq(agreementReviewSchedule.reviewOwnerTeamId, internalTeam.internalTeamId))
+    .where(eq(agreementReviewSchedule.agreementId, agreementId))
+    .orderBy(desc(agreementReviewSchedule.agreementReviewScheduleId))
+}
+
 export async function getAgreementDetail(agreementId: number) {
   const agreementRows = await db
     .select({
@@ -233,7 +264,7 @@ export async function getAgreementDetail(agreementId: number) {
           // Voided approvals belong to an earlier review round (see audit log).
           .where(and(inArray(agreementApproval.agreementVersionId, versionIds), isNull(agreementApproval.voidedAt)))
       : Promise.resolve([]),
-    db.select().from(agreementReviewSchedule).where(eq(agreementReviewSchedule.agreementId, agreementId)),
+    getReviewSchedules(agreementId),
     db.select().from(auditLog).where(and(eq(auditLog.entityType, 'agreement'), eq(auditLog.entityId, agreementId))).orderBy(desc(auditLog.auditLogId)).limit(100),
     hasVersions
       ? db
@@ -271,6 +302,7 @@ export async function getAgreementDetail(agreementId: number) {
         })),
     })),
     reviewSchedules,
+    reviewSchedule: getActiveReviewSchedule(reviewSchedules),
     audit: auditRows,
   }
 }

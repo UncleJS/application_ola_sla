@@ -8,6 +8,7 @@ import { StatusBadge } from '../components/data/StatusBadge'
 import { isAbortError } from '../lib/api'
 import type { DashboardReviews } from '../lib/types'
 import { formatDateOnly } from '../lib/format'
+import { bucketDueReviews, describeDaysUntil, REVIEW_BUCKETS } from '../lib/reviews'
 
 const AGREEMENT_COLUMNS = ['Code', 'Title', 'Type', 'Status', 'Review Due']
 
@@ -26,6 +27,7 @@ export function DashboardPage() {
   }, [api, setError])
 
   const dueReviews = dashboard?.dueReviews ?? []
+  const reviewBuckets = bucketDueReviews(dueReviews)
   const pendingApprovals = dashboard?.pendingApprovals ?? []
   const missingAccountable = dashboard?.missingAccountable ?? []
   const agreements = dashboard?.recentAgreements ?? []
@@ -44,7 +46,11 @@ export function DashboardPage() {
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard label="Due Reviews" value={dueReviews.length} accent={dueReviews.length > 0 ? 'warning' : 'default'} />
+        <StatCard
+          label="Reviews overdue or due in 90 days"
+          value={dueReviews.length}
+          accent={reviewBuckets.overdue.length > 0 ? 'danger' : dueReviews.length > 0 ? 'warning' : 'default'}
+        />
         <StatCard label="Pending Approvals" value={pendingApprovals.length} accent={pendingApprovals.length > 0 ? 'warning' : 'default'} />
         <StatCard label="Missing Accountable" value={missingAccountable.length} accent={missingAccountable.length > 0 ? 'danger' : 'default'} />
         <StatCard label="Total Agreements" value={agreementCount} />
@@ -54,21 +60,39 @@ export function DashboardPage() {
         <section aria-labelledby="due-reviews-heading" className="space-y-3 rounded-xl border border-border bg-background-panel p-5">
           <h2 id="due-reviews-heading" className="font-semibold text-foreground">Due Reviews</h2>
           {dueReviews.length === 0 ? (
-            <p className="text-sm text-foreground">No upcoming reviews.</p>
+            <p className="text-sm text-foreground">No reviews overdue or due in the next 90 days.</p>
           ) : (
-            <ul className="divide-y divide-border">
-              {dueReviews.map((item) => (
-                <li key={item.agreement_version_id}>
-                  <Link to={`/agreements/${item.agreement_id}`} className="block py-3 text-sm text-foreground hover:underline">
-                    <span className="block font-medium">{item.agreement_code} · v{item.version_number}</span>
-                    <span className="mt-0.5 block text-xs text-foreground">
-                      Review due: <span className="font-mono">{formatDateOnly(item.review_due_date)}</span>
-                      {item.days_until_review != null && <span className="ml-2">({item.days_until_review} days)</span>}
-                    </span>
-                  </Link>
-                </li>
-              ))}
-            </ul>
+            REVIEW_BUCKETS.map(({ key, label }) => {
+              const rows = reviewBuckets[key]
+              if (rows.length === 0) return null
+              const headingId = `due-reviews-${key}`
+              return (
+                <div key={key} className="space-y-1">
+                  <h3 id={headingId} className="text-sm font-semibold text-foreground">
+                    {label} ({rows.length})
+                  </h3>
+                  <ul aria-labelledby={headingId} className="divide-y divide-border">
+                    {rows.map((item) => (
+                      <li key={`${item.review_source ?? 'VERSION'}-${item.agreement_id}-${item.agreement_version_id ?? 0}`}>
+                        <Link to={`/agreements/${item.agreement_id}`} className="block py-3 text-sm text-foreground hover:underline">
+                          <span className="block font-medium">
+                            {item.agreement_code}
+                            {item.version_number != null && <> · v{item.version_number}</>}
+                            {item.agreement_title && <span className="font-normal"> — {item.agreement_title}</span>}
+                          </span>
+                          <span className="mt-0.5 block text-xs text-foreground">
+                            {item.review_source === 'SCHEDULE' ? 'Scheduled review' : 'Version review'}:{' '}
+                            <span className="font-mono">{formatDateOnly(item.review_due_date)}</span>
+                            <span className="ml-2">({describeDaysUntil(item.days_until_review)})</span>
+                            {item.review_owner_team_name && <span className="ml-2">· {item.review_owner_team_name}</span>}
+                          </span>
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )
+            })
           )}
         </section>
 

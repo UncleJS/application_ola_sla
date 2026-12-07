@@ -247,7 +247,10 @@ export const agreementReviewSchedule = mysqlTable('agreement_review_schedule', {
   nextReviewDate: date('next_review_date_UTC', { mode: 'string' }).notNull(),
   reviewOwnerTeamId: int('review_owner_team_id'),    // was review_owner_user_id
   isActive: tinyint('is_active').default(1).notNull(),
+  lastReviewedDate: date('last_reviewed_date_UTC', { mode: 'string' }),
+  reviewAnchorDay: tinyint('review_anchor_day'),
   createdAt: datetime('created_at_UTC').default(utcNow).notNull(),
+  updatedAt: datetime('updated_at_UTC').default(utcNow).notNull(),
 })
 
 export const agreementAttachment = mysqlTable('agreement_attachment', {

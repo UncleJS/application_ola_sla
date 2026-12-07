@@ -8,6 +8,7 @@ import { StatusBadge } from '../components/data/StatusBadge'
 import { Button } from '../components/ui/Button'
 import { Input } from '../components/ui/Input'
 import { ConfirmDialog } from '../components/layout/ConfirmDialog'
+import { ReviewScheduleCard } from '../components/agreements/ReviewScheduleCard'
 import { ApiError, isAbortError } from '../lib/api'
 import type { AgreementDetail, AgreementVersion } from '../lib/types'
 import { formatDateOnly, formatLocalDateTime } from '../lib/format'
@@ -176,6 +177,17 @@ export function AgreementDetailPage() {
           </div>
         )}
       </div>
+
+      <ReviewScheduleCard
+        agreementId={agmt.agreementId}
+        schedule={agreement.reviewSchedule ?? null}
+        versionReviewDueDate={currentVersion?.reviewDueDate}
+        canManage={canManage}
+        readOnly={isArchived}
+        teamMap={teamMap}
+        onSaved={setAgreement}
+        onStale={() => void loadAgreement()}
+      />
 
       {/* Versions */}
       <div className="space-y-3">
