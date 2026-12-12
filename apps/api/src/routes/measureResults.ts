@@ -26,18 +26,19 @@ import {
   type MeasureTarget,
   type ResultStatus,
 } from '../domain/measureResults'
+import { wasApproved } from '../domain/versionApproval'
 import type { BaseApp } from '../http/app'
 import { ArchiveBody, OptStr } from '../http/schemas'
 import { HttpError } from '../lib/errors'
 import { parseId } from '../lib/validation'
 
-/**
+/*
  * Results can be recorded only against a measure whose version has been
- * approved: a draft's targets can still change, which would make the stored
- * MET / AT_RISK / BREACHED status wrong.
+ * approved (wasApproved): a draft's targets can still change, which would make
+ * the stored MET / AT_RISK / BREACHED status wrong. A version retired without
+ * ever being approved does not qualify.
  */
-export const RECORDABLE_STATUSES = new Set(['APPROVED', 'ACTIVE', 'SUPERSEDED', 'RETIRED'])
-const NOT_RECORDABLE = 'Results can only be recorded against measures of approved, active, superseded or retired versions.'
+const NOT_RECORDABLE = 'Results can only be recorded against measures of approved versions (APPROVED, ACTIVE, SUPERSEDED, or RETIRED after approval).'
 const OVERLAP = 'A recorded result already covers part of this period, on this measure or on the measure of the same name on another version. Archive it first to replace it.'
 /** Breaches listed on the dashboard. */
 const BREACH_LIST_LIMIT = 50
@@ -81,7 +82,7 @@ async function lockRecordableVersion(conn: PoolConnection, versionId: number, ac
   const lookups = await getLookupIds()
   const locked = await lockVersion(conn, versionId, lookups)
   assertCanMutateAgreement(actor, locked.agreementRow)
-  if (!RECORDABLE_STATUSES.has(locked.version.statusCode)) throw new HttpError(409, NOT_RECORDABLE)
+  if (!wasApproved(locked.version.statusCode, locked.version.approvalDate)) throw new HttpError(409, NOT_RECORDABLE)
   return locked.version
 }
 
@@ -166,7 +167,7 @@ async function getMeasureResults(measureId: number, includeArchived: boolean) {
   const [measureRow] = await queryRows(
     `SELECT m.agreement_measure_id, m.agreement_version_id, v.agreement_id, v.version_number, m.measure_name,
             m.target_value, m.threshold_value, m.higher_is_better, m.archived_at_UTC,
-            st.status_code AS version_status_code, a.archived_at_UTC AS agreement_archived_at,
+            st.status_code AS version_status_code, v.approval_date_UTC AS version_approval_date, a.archived_at_UTC AS agreement_archived_at,
             mu.unit_symbol, mu.unit_name
        FROM agreement_measure m
        INNER JOIN agreement_version v ON v.agreement_version_id = m.agreement_version_id
@@ -195,7 +196,7 @@ async function getMeasureResults(measureId: number, includeArchived: boolean) {
       archivedAt: archived ? isoUtc(measureRow.archived_at_UTC) : null,
       effectiveHigherIsBetter: higherIsBetter(measure),
       /** Whether results can be recorded at all (the server still checks permissions). */
-      canRecord: !archived && measureRow.agreement_archived_at == null && RECORDABLE_STATUSES.has(versionStatusCode),
+      canRecord: !archived && measureRow.agreement_archived_at == null && wasApproved(versionStatusCode, measureRow.version_approval_date),
     },
     items: rows.map(toResult),
   }
@@ -414,11 +415,15 @@ export const measureResultRoutes = (app: BaseApp) =>
       const from = `${range[0]}-01`
       // Results ending up to the last day of the current month.
       const lastMonth = `${range[range.length - 1]}-01`
+      // A version retired without approval never counts (results recorded on one
+      // before recording required an approval date stay readable but are ignored here).
       const where = `r.archived_at_UTC IS NULL AND m.archived_at_UTC IS NULL AND a.archived_at_UTC IS NULL
+        AND (st.status_code <> 'RETIRED' OR v.approval_date_UTC IS NOT NULL)
         AND r.period_end_UTC >= ? AND r.period_end_UTC <= LAST_DAY(?)`
       const joins = `FROM agreement_measure_result r
         INNER JOIN agreement_measure m ON m.agreement_measure_id = r.agreement_measure_id
         INNER JOIN agreement_version v ON v.agreement_version_id = m.agreement_version_id
+        INNER JOIN agreement_status st ON st.agreement_status_id = v.agreement_status_id
         INNER JOIN agreement a ON a.agreement_id = v.agreement_id
         LEFT JOIN internal_team it ON it.internal_team_id = a.owning_team_id`
       const [rows, breaches] = await Promise.all([

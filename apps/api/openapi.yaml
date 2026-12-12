@@ -2196,8 +2196,9 @@ paths:
       description: |
         Also returns what judging the results uses: the measure's target,
         threshold, direction and unit, its version status, and `canRecord`
-        (whether results can be recorded at all; permissions are still checked
-        on write).
+        (whether results can be recorded at all: the version was approved, as
+        for recording, and neither the measure nor the agreement is archived;
+        permissions are still checked on write).
       parameters:
         - $ref: '#/components/parameters/MeasureId'
         - name: includeArchived
@@ -2221,8 +2222,10 @@ paths:
       tags: [Measure Results]
       summary: Record a result for a period
       description: |
-        Only on measures of APPROVED, ACTIVE, SUPERSEDED or RETIRED versions
-        (otherwise `409`); the measure and agreement must not be archived.
+        Only on measures of approved versions: APPROVED, ACTIVE, SUPERSEDED, or
+        RETIRED with an approval date (a version retired from DRAFT, UNDER_REVIEW
+        or REJECTED was never approved), otherwise `409`; the measure and
+        agreement must not be archived.
         Requires admin or membership of the agreement's owning team. The status
         (MET, AT_RISK, BREACHED or NO_TARGET) is computed from the measure's
         target, threshold and direction and stored. Periods are inclusive
@@ -2666,6 +2669,7 @@ paths:
       description: |
         Active results on non-archived measures and agreements whose period ends
         in the last `months` calendar months (UTC, the current month included).
+        Results on a version retired without approval are not counted.
         Compliance % = (MET + AT_RISK) / (MET + AT_RISK + BREACHED), one decimal;
         NO_TARGET results are counted but not assessed. `compliancePct` is null
         when nothing was assessed. Agreements and teams are sorted worst first.

@@ -246,7 +246,7 @@ export function MeasureResultsPanel({ measureId, onClose, onChanged }: Props) {
 
               {!canRecord && (
                 <p className="rounded-md border border-border bg-muted px-3 py-2 text-sm">
-                  Results can be recorded once the version is approved (status APPROVED, ACTIVE, SUPERSEDED or RETIRED) and the measure and agreement are not archived.
+                  Results can be recorded once the version is approved (status APPROVED, ACTIVE or SUPERSEDED, or RETIRED after approval) and the measure and agreement are not archived.
                 </p>
               )}
 

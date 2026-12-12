@@ -162,6 +162,39 @@ suite('adversarial measure results', () => {
     expect(read.body.measure.canRecord).toBe(false)
   }, 60_000)
 
+  test('results cannot be recorded on a draft that was retired without approval', async () => {
+    const { versionId, measureIds: [m] } = await agreementWithMeasures(['retired-draft-m'], false)
+    expectStatus(await post(`/agreement-versions/${versionId}/status`, { statusCode: 'RETIRED' }, ctx.owner), 200)
+    expect((await post(`/measures/${m}/results`, { ...monthPeriod(1), actualValue: 1 }, ctx.owner)).status).toBe(409)
+    expect((await post(`/measures/${m}/results/import`, { csv: csv('period_start,period_end,actual_value', '2026-01-01,2026-01-31,1') }, ctx.owner)).status).toBe(409)
+    expect((await post(`/agreement-versions/${versionId}/results/import`, { csv: 'measure_name,period_start,period_end,actual_value\n' }, ctx.owner)).status).toBe(409)
+    const read = await get(`/measures/${m}/results`, ctx.owner)
+    expectStatus(read, 200)
+    expect(read.body.measure.versionStatusCode).toBe('RETIRED')
+    expect(read.body.measure.canRecord).toBe(false)
+  }, 60_000)
+
+  test('results cannot be recorded on a rejected version that was then retired', async () => {
+    const { versionId, measureIds: [m] } = await agreementWithMeasures(['retired-rejected-m'], false)
+    expectStatus(await post(`/agreement-versions/${versionId}/status`, { statusCode: 'UNDER_REVIEW', approverUserIds: [ctx.approver.id] }, ctx.owner), 200)
+    expectStatus(await post(`/agreement-versions/${versionId}/approvals`, { decision: 'REJECTED', comment: 'no' }, ctx.approver.token), 200)
+    expectStatus(await post(`/agreement-versions/${versionId}/status`, { statusCode: 'RETIRED' }, ctx.owner), 200)
+    expect((await post(`/measures/${m}/results`, { ...monthPeriod(1), actualValue: 1 }, ctx.owner)).status).toBe(409)
+    const read = await get(`/measures/${m}/results`, ctx.owner)
+    expectStatus(read, 200)
+    expect(read.body.measure.canRecord).toBe(false)
+  }, 60_000)
+
+  test('results can still be recorded on an approved version after it is retired', async () => {
+    const { versionId, measureIds: [m] } = await agreementWithMeasures(['retired-approved-m'], true)
+    expectStatus(await post(`/agreement-versions/${versionId}/status`, { statusCode: 'RETIRED' }, ctx.owner), 200)
+    const read = await get(`/measures/${m}/results`, ctx.owner)
+    expectStatus(read, 200)
+    expect(read.body.measure.versionStatusCode).toBe('RETIRED')
+    expect(read.body.measure.canRecord).toBe(true)
+    expect((await post(`/measures/${m}/results`, { ...monthPeriod(1), actualValue: 99.95 }, ctx.owner)).status).toBe(201)
+  }, 60_000)
+
   describe('on an approved version', () => {
     let versionId = 0
     let m1 = 0

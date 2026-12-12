@@ -13,6 +13,8 @@
  * carries a Content-Security-Policy that blocks scripts and remote loads.
  */
 
+import { wasApproved } from './versionApproval'
+
 export type ExportFormat = 'md' | 'html'
 
 export const EXPORT_FORMATS: readonly ExportFormat[] = ['md', 'html']
@@ -48,9 +50,6 @@ export type ExportModel = {
   approvals: ExportApproval[]
   generatedAt: Date
 }
-
-/** Statuses whose content went through approval; anything else is marked as not approved. */
-export const APPROVED_STATUSES = new Set(['APPROVED', 'ACTIVE', 'SUPERSEDED', 'RETIRED'])
 
 export const EXPORT_FOOTER_YEAR = '2026'
 const LICENSE_URL = 'https://www.gnu.org/licenses/agpl-3.0.txt'
@@ -102,10 +101,7 @@ function detailRows(model: ExportModel): [string, string | null][] {
 
 function notices(model: ExportModel): string[] {
   const list: string[] = []
-  // RETIRED is reachable from DRAFT and UNDER_REVIEW too: only an approval date proves it was approved.
-  const approved =
-    APPROVED_STATUSES.has(model.version.statusCode) && (model.version.statusCode !== 'RETIRED' || model.version.approvalDate != null)
-  if (!approved) {
+  if (!wasApproved(model.version.statusCode, model.version.approvalDate)) {
     list.push(`This version is ${statusLabel(model.version.statusCode).toLowerCase()} and has not been approved.`)
   }
   if (model.agreement.archived) list.push('This agreement is archived.')

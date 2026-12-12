@@ -26,7 +26,7 @@ import { ApiError, isAbortError } from '../lib/api'
 import type { Agreement, AgreementVersion, Measure } from '../lib/types'
 import { dateOnlyError, formatDateOnly, toDateOnlyValue } from '../lib/format'
 import { fieldA11y, focusFirstInvalid, hasErrors, type FieldErrors } from '../lib/formErrors'
-import { DIRECTION_OPTIONS, directionChoice, directionPayload, RECORDABLE_VERSION_STATUSES, VERSION_CSV_TEMPLATE, type DirectionChoice } from '../lib/results'
+import { DIRECTION_OPTIONS, directionChoice, directionPayload, isRecordableVersion, RECORDABLE_VERSION_STATUSES, VERSION_CSV_TEMPLATE, type DirectionChoice } from '../lib/results'
 import { SlideOver } from '../components/layout/SlideOver'
 import { AttachmentsPanel } from '../components/attachments/AttachmentsPanel'
 import { ExportButtons } from '../components/export/ExportButtons'
@@ -549,9 +549,10 @@ export function VersionEditorPage() {
   if (!versionForm || !version) return <p className="p-8 text-center text-foreground">Version not found.</p>
 
   const canEdit = EDITABLE_STATUSES.includes(version.statusCode) && !agreement?.archivedAt
-  // Results are recorded against approved (or later) versions; reading them is always allowed.
+  // Results can be read on any version past approval (a retired one may hold results
+  // from before the approval rule); they are recorded only on approved versions.
   const hasResults = RECORDABLE_VERSION_STATUSES.includes(version.statusCode)
-  const canRecord = hasResults && !agreement?.archivedAt
+  const canRecord = isRecordableVersion(version) && !agreement?.archivedAt
   const underReview = version.statusCode === 'UNDER_REVIEW'
   const canSubmit = canEdit
   // Only an assigned approver with an open (pending, non-voided) approval may decide.

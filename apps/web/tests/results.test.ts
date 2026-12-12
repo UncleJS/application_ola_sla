@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 UncleJS
 import { describe, expect, test } from 'bun:test'
-import { directionChoice, directionPayload, formatPct, sparkline, trimDecimal, withUnit } from '../src/lib/results'
+import { directionChoice, directionPayload, formatPct, isRecordableVersion, sparkline, trimDecimal, withUnit } from '../src/lib/results'
 
 describe('decimal and percentage formatting', () => {
   test('trims trailing fraction zeros only', () => {
@@ -60,5 +60,25 @@ describe('sparkline', () => {
     expect(gappy.path.match(/M/g)).toHaveLength(2)
     expect(sparkline([7], 40, 10, null, 0).points).toEqual([{ x: 20, y: 5 }])
     expect(sparkline([], 40, 10).path).toBe('')
+  })
+})
+
+describe('isRecordableVersion', () => {
+  test('approved, active and superseded versions accept results', () => {
+    for (const statusCode of ['APPROVED', 'ACTIVE', 'SUPERSEDED']) {
+      expect(isRecordableVersion({ statusCode, approvalDate: '2026-01-02T03:04:05Z' })).toBe(true)
+    }
+  })
+
+  test('a retired version accepts results only if it was approved', () => {
+    expect(isRecordableVersion({ statusCode: 'RETIRED', approvalDate: '2026-01-02T03:04:05Z' })).toBe(true)
+    expect(isRecordableVersion({ statusCode: 'RETIRED', approvalDate: null })).toBe(false)
+    expect(isRecordableVersion({ statusCode: 'RETIRED' })).toBe(false)
+  })
+
+  test('draft, in-review and rejected versions never accept results', () => {
+    for (const statusCode of ['DRAFT', 'UNDER_REVIEW', 'REJECTED']) {
+      expect(isRecordableVersion({ statusCode, approvalDate: '2026-01-02T03:04:05Z' })).toBe(false)
+    }
   })
 })

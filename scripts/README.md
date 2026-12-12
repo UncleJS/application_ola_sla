@@ -100,6 +100,8 @@ scripts/install.sh [-h|--help]
 | **Install units** | Copies **all** units from `quadlet/` to `~/.config/containers/systemd/`, substituting `__PROJECT_ROOT__` with the repo's absolute path |
 | **Daemon reload** | `systemctl --user daemon-reload` |
 
+The units copied are the files in `quadlet/`: `application-ola-sla-pod.pod`; the containers `-db`, `-phpmyadmin`, `-dev`, `-api-dev` and `-web-dev`; and the volumes `-dev` (workspace), `-db` (database) and `-attachments` (uploaded files), each with the `application-ola-sla` prefix and the `.container` / `.volume` suffix.
+
 Next step: `scripts/start.sh`.
 
 [↑ Back to TOC](#table-of-contents)

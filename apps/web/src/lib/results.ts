@@ -9,8 +9,18 @@
 
 import type { ResultStatus } from './types'
 
-/** Version statuses whose measures accept results (mirrors the API). */
+/** Version statuses whose results can be read; recording also needs isRecordableVersion. */
 export const RECORDABLE_VERSION_STATUSES = ['APPROVED', 'ACTIVE', 'SUPERSEDED', 'RETIRED']
+
+/**
+ * Whether a version's measures accept results (mirrors the API): it must have
+ * been approved. RETIRED is reachable from DRAFT too, so a retired version
+ * qualifies only with an approval date.
+ */
+export function isRecordableVersion(version: { statusCode: string; approvalDate?: string | null }): boolean {
+  if (!RECORDABLE_VERSION_STATUSES.includes(version.statusCode)) return false
+  return version.statusCode !== 'RETIRED' || version.approvalDate != null
+}
 
 export const RESULT_STATUS_LABELS: Record<ResultStatus, string> = {
   MET: 'Met',

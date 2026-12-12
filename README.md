@@ -91,6 +91,20 @@ flowchart LR
     api --- attvol
 ```
 
+Quadlet units in `quadlet/` (copied to `~/.config/containers/systemd/` by `scripts/install.sh`; Quadlet prefixes the volume names with `systemd-`):
+
+| Unit | Kind | Purpose |
+|---|---|---|
+| `application-ola-sla-pod.pod` | pod | Shared network; publishes the web, API and phpMyAdmin ports |
+| `application-ola-sla-db.container` | container | MariaDB 11.4 (not published) |
+| `application-ola-sla-phpmyadmin.container` | container | phpMyAdmin |
+| `application-ola-sla-dev.container` | container | Dev toolbox (Bun), syncs the workspace |
+| `application-ola-sla-api-dev.container` | container | Elysia API |
+| `application-ola-sla-web-dev.container` | container | Vite web dev server |
+| `application-ola-sla-dev.volume` | volume | Disposable `/workspace` |
+| `application-ola-sla-db.volume` | volume | Database data (`/var/lib/mysql`) |
+| `application-ola-sla-attachments.volume` | volume | Uploaded attachments (`/data/attachments`) |
+
 [↑ Back to TOC](#table-of-contents)
 
 ---
@@ -108,9 +122,9 @@ application_ola_sla/
   packages/
     db/                   Drizzle ORM schema (shared across apps)
     shared/               Shared TypeScript types and utilities
-  quadlet/                Podman Quadlet unit files (pod, containers, volumes)
+  quadlet/                Podman Quadlet unit files (1 pod, 5 containers, 3 volumes)
   scripts/                Lifecycle scripts: install, build, start, stop, restart, status, logs, uninstall
-  Containerfile       Dev toolbox image (ubi10/ubi-minimal:10.3, Bun 1.3.14, non-root user app, uid 1000)
+  Containerfile           Dev toolbox image (ubi10/ubi-minimal:10.3, Bun 1.3.14, non-root user app, uid 1000)
   bun.lock                Committed lockfile
   dev.sh                  Thin wrapper: stop, install, start (use after source changes)
   LICENSE                 GNU AGPL v3 text
@@ -296,12 +310,12 @@ The API is defined spec-first in `apps/api/openapi.yaml` and always served at `/
 | **Master Data** | Clients, business units, teams, suppliers, services, users, measure lookups — create / update / **archive** / **restore** (mutations are admin-only) |
 | **Agreements** | SLA/OLA document CRUD, versioning, approval workflows, **archive** / **restore** (admins, the owning team, or the creator when there is no owning team; a reason is required). Each version names its **parties** (client, supplier or team, each with a role such as Customer or Service provider), replaced as a whole via `PUT /agreement-versions/{id}/parties` and copied to new versions |
 | **Measures** | KPI definitions and metric tracking (measure names are unique per version). `higherIsBetter` says which way is better when judging results: `true`, `false`, or `null` to infer it (a threshold below the target means higher is better, above it lower is better, no threshold means higher is better) |
-| **Measure Results** | KPI actuals per measure and period: `GET`/`POST /measures/{id}/results`, `POST /measures/{id}/results/{resultId}/archive` and `/restore`. CSV import per measure (`POST /measures/{id}/results/import`, columns `period_start,period_end,actual_value,notes`) and per version (`POST /agreement-versions/{id}/results/import`, plus a `measure_name` column), with `dryRun` for a preview; all rows are checked and nothing is written unless every row is valid. Only on measures of APPROVED, ACTIVE, SUPERSEDED or RETIRED versions; writes need admin or the owning team and are audited |
+| **Measure Results** | KPI actuals per measure and period: `GET`/`POST /measures/{id}/results`, `POST /measures/{id}/results/{resultId}/archive` and `/restore`. CSV import per measure (`POST /measures/{id}/results/import`, columns `period_start,period_end,actual_value,notes`) and per version (`POST /agreement-versions/{id}/results/import`, plus a `measure_name` column), with `dryRun` for a preview; all rows are checked and nothing is written unless every row is valid. Only on measures of approved versions (APPROVED, ACTIVE, SUPERSEDED, or RETIRED with an approval date: a draft retired without approval does not qualify); writes need admin or the owning team and are audited |
 | **Attachments** | Signed PDFs and supporting documents per version: `GET`/`POST /agreement-versions/{id}/attachments` (list, with `includeArchived`; upload as `multipart/form-data` with one `file` part), `GET /attachments/{id}/download`, `POST /attachments/{id}/archive` (optional `reason`) and `/restore`. At most 20 MiB per file; only PDF, DOCX, XLSX, PNG and JPEG, judged by the file's bytes (not its name or declared type), and the name's extension must match; macro-enabled Office files are refused. The same content twice among a version's active attachments is `409`. Anyone signed in can list and download active attachments; uploads, archive and restore (and downloading archived files) need admin or the owning team, are refused on archived agreements (`409`) and are audited |
-| **Export** | `GET /agreement-versions/{id}/export?format=md\|html` downloads one version as a standalone document for readers without an account: details, services, parties, RACI, measures, the document body and the approval record, with `yyyy-MM-dd HH:mm:ss UTC` timestamps and the license footer. Unapproved versions and archived agreements carry a note. Any signed-in user may export. All stored text is escaped; in HTML a MARKDOWN body is rendered (raw HTML shown as text), an HTML body is reduced to an allowlist of formatting tags with only http(s)/mailto links, and a CSP blocks scripts and remote loads. PDF is not offered (it would need a headless renderer in the image) |
+| **Export** | `GET /agreement-versions/{id}/export?format=md\|html` downloads one version as a standalone document for readers without an account: details, services, parties, RACI, measures, the document body and the approval record, with `yyyy-MM-dd HH:mm:ss UTC` timestamps and the license footer. Unapproved versions (including one retired without approval) and archived agreements carry a note. Any signed-in user may export. All stored text is escaped; in HTML a MARKDOWN body is rendered (raw HTML shown as text), an HTML body is reduced to an allowlist of formatting tags with only http(s)/mailto links, and a CSP blocks scripts and remote loads. PDF is not offered (it would need a headless renderer in the image) |
 | **Review schedules** | One review schedule per agreement: a frequency in months, the next review date and an optional owner team. `GET`/`PUT`/`DELETE /agreements/{id}/review-schedule`, and `POST /agreements/{id}/review-schedule/complete` to record a review (same permission as editing the agreement; every change is audited) |
 | **Version compare** | `GET /agreements/{id}/compare?from=&to=` (version ids): changed fields; added, removed and changed services, parties, RACI and measures; and a line diff of the document body |
-| **Dashboard** | Aggregated summary views; due reviews are bucketed as overdue, due within 30 days and due within 90 days. `GET /dashboard/compliance?months=` (1-36, default 12): SLA compliance overall, per month, per agreement (with a monthly trend) and per owning team, plus the 50 most recent breaches |
+| **Dashboard** | Aggregated summary views; due reviews are bucketed as overdue, due within 30 days and due within 90 days. `GET /dashboard/compliance?months=` (1-36, default 12): SLA compliance overall, per month, per agreement (with a monthly trend) and per owning team, plus the 50 most recent breaches; results on a version retired without approval are not counted |
 | **Audit** | Immutable change history across all entities (paginated via `limit`/`offset`) |
 
 ### Data Conventions
@@ -326,7 +340,7 @@ The API is defined spec-first in `apps/api/openapi.yaml` and always served at `/
 - The version editor has a **Parties** panel next to the RACI; the agreement page lists each version's parties.
 - **Review schedules** — the agreement page has a **Review schedule** card to set the frequency, the next review date (`yyyy-MM-dd`, a UTC calendar date) and the owner team, and to **Mark review complete**. Completing a review (possible once it is due within 90 days) sets today (UTC) as the last review date and moves the next review on by the frequency; when that date would not be after today, it moves on from today instead. Month ends are kept: a schedule on the 31st goes 01-31 → 02-28 → 03-31. While a schedule is active, its date is the agreement's review due date on the dashboard and in the agreement list; without one, the review due date of the ACTIVE and APPROVED versions is used. Removing a schedule keeps it as history.
 - **Version compare** — **Compare versions** on the agreement page (and, on the version editor, **What changed since the previous version?** next to the approvals) opens a page that shows what changed between two versions: the version details, services, parties, RACI, measures (matched by name, with their changed fields and RACI) and the document body as a line diff with unchanged stretches folded. Pick any two versions, or swap them.
-- **KPI actuals and SLA compliance** — on an approved, active, superseded or retired version, each measure has a **Results** button. It opens a panel with the measure's target, threshold and direction, a trend sparkline against the target, the results table (archive and restore), a form to record a period's actual value, and a CSV import that previews every row (with its status or its problems) before anything is written. **Import results (CSV)** in the measures header imports for several measures at once, matched by `measure_name`. The measure form has **Better when** (Automatic, Higher is better, Lower is better). The dashboard has an **SLA Compliance** panel: overall compliance, a trend per agreement, a per-team breakdown and the latest breaches, for the last 3 to 36 months.
+- **KPI actuals and SLA compliance** — on an approved, active or superseded version, or a retired one that was approved, each measure has a **Results** button. It opens a panel with the measure's target, threshold and direction, a trend sparkline against the target, the results table (archive and restore), a form to record a period's actual value, and a CSV import that previews every row (with its status or its problems) before anything is written. **Import results (CSV)** in the measures header imports for several measures at once, matched by `measure_name`. The measure form has **Better when** (Automatic, Higher is better, Lower is better). The dashboard has an **SLA Compliance** panel: overall compliance, a trend per agreement, a per-team breakdown and the latest breaches, for the last 3 to 36 months.
 - **Attachments** — the version editor has an **Attachments** section on every version: upload a signed PDF or supporting document (PDF, DOCX, XLSX, PNG, JPEG, up to 20 MiB), download it, and archive it with an optional reason; **Show archived** lists archived files with their date and reason, and **Restore** brings one back.
 - **Export** — **Export Markdown** and **Export HTML** in the version editor header download the version as a file to share with clients or suppliers; the HTML page is self-contained and prints cleanly.
 - Dates are shown in the viewer's local time as `yyyy-MM-dd HH:mm:ss` (date-only values as `yyyy-MM-dd`).
@@ -347,6 +361,9 @@ podman exec -it application-ola-sla-dev bun run typecheck
 
 # Lint all apps
 podman exec -it application-ola-sla-dev bun run lint
+
+# Run the API and web tests
+podman exec -it application-ola-sla-dev bun run test
 
 # Production build of the web app
 podman exec -it application-ola-sla-dev bun run build:web

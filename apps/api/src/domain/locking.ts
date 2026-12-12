@@ -20,6 +20,7 @@ export type LockedVersion = {
   agreementId: number
   versionNumber: number
   statusCode: string
+  approvalDate: Date | null
 }
 
 /** Lock the agreement row (FOR UPDATE). Always taken before any version row. */
@@ -47,7 +48,7 @@ export async function lockVersion(conn: PoolConnection, versionId: number, looku
   const agreementRow = await lockAgreement(conn, probe[0].agreement_id)
 
   const [rows] = await conn.execute<RowDataPacket[]>(
-    `SELECT agreement_version_id, agreement_id, version_number, agreement_status_id
+    `SELECT agreement_version_id, agreement_id, version_number, agreement_status_id, approval_date_UTC
        FROM agreement_version WHERE agreement_version_id = ? FOR UPDATE`,
     [versionId],
   )
@@ -58,6 +59,7 @@ export async function lockVersion(conn: PoolConnection, versionId: number, looku
     agreementId: row.agreement_id,
     versionNumber: row.version_number,
     statusCode: lookups.agreementStatusCodes[row.agreement_status_id],
+    approvalDate: row.approval_date_UTC ?? null,
   }
   return { version, agreementRow }
 }
